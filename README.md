@@ -49,6 +49,7 @@ The extension rebuilds a deduplicated total from persisted records attributable 
 | `@ferris1225/pi-subagents` | Run IDs from attributed launch results and cumulative usage from persisted `subagent_status` results; explicit standard sessions are fallback only |
 | Pi Dynamic Workflows | Attributed `workflow` run IDs and cumulative cost from the run's small persisted v2 head |
 | Pi Fabric | Run IDs and cumulative usage from `fabric_exec` rendered output or structured agent audit details, with attributable `.fabric` exports as fallback |
+| OM | `om.worker-usage` custom entries, deduplicated by worker usage ID |
 | Pi Taskflow | Run IDs returned by `taskflow`, then usage-bearing trace events or an older snapshot fallback |
 
 ### Supported extensions
@@ -75,7 +76,9 @@ The extension rebuilds a deduplicated total from persisted records attributable 
 
 Support for a named subagent extension means its attributable persisted mode is covered; in-memory or explicitly non-persistent modes remain out of scope. In particular, `@henryqw/pi-subagent` isolated mode uses `--no-session` and does not persist its internally observed usage in the parent result, so only direct mode is collected. The generic first row is based only on the standard persisted layout.
 
-The statusline shows `$X.XX (incl)` whenever attributable delegated work exists. `/cost` keeps the compact three-line summary: `Direct (this thread)`, `Inclusive (+ subagents & delegated work)`, and `Subagent/delegated contributions folded in`. Refresh happens on session start, at the end of every turn, and when the agent run ends.
+OM cost collection requires an observational-memory extension that writes `om.worker-usage` entries. Upstream OM 3.1.4 does not write these entries; the local `pi-observational-memory-worker-usage.patch` in the `pi_config` repository adds them. Calls made before the patch cannot be recovered from the session records.
+
+The statusline shows `$X.XX (incl)` whenever attributable delegated work exists. `/cost` keeps the compact three-line summary: `Direct (this thread)`, `Inclusive (+ subagents & delegated work)`, and `Subagent/delegated contributions folded in`. When OM entries are present, a fourth line reports their known cost, contribution count, and unknown usage count. The statusline also flags unknown OM usage; the inclusive amount excludes it. Refresh happens on session start, at the end of every turn, and when the agent run ends.
 
 See [`docs/DESIGN.md`](docs/DESIGN.md) for persistence layouts, source precedence, resume/cache/recompute behavior, contribution keys, and deduplication invariants.
 

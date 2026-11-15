@@ -22,6 +22,7 @@ export interface PiSessionCollection {
 	delegatedCount: number;
 	toolResults: AttributedToolResult[];
 	customMessages: AttributedCustomMessage[];
+	customEntries: unknown[];
 	sessionFiles: ReadonlySet<string>;
 }
 
@@ -33,6 +34,7 @@ export function collectPiSessions(rootFile: string): PiSessionCollection {
 	const entryIdsByFile = new Map<string, Set<string>>();
 	const toolResults: AttributedToolResult[] = [];
 	const customMessages: AttributedCustomMessage[] = [];
+	const customEntries: unknown[] = [];
 
 	for (const file of sessionFiles) {
 		const header = sessionHeaderFromValue(readFirstJsonLine(file));
@@ -47,7 +49,7 @@ export function collectPiSessions(rootFile: string): PiSessionCollection {
 		const header = headers.get(file) ?? sessionHeaderFromEntries(entries);
 		const inheritedIds = header?.parentSession ? entryIdsByFile.get(header.parentSession) : undefined;
 		sessionContributions.set(`pi-session:${file}`, sumAssistantCost(entries, inheritedIds));
-		collectAttributedRecords(entries, file, header?.id, header?.cwd, toolResults, customMessages, inheritedIds);
+		collectAttributedRecords(entries, file, header?.id, header?.cwd, toolResults, customMessages, customEntries, inheritedIds);
 	}
 
 	const rootKey = `pi-session:${rootFile}`;
@@ -62,6 +64,7 @@ export function collectPiSessions(rootFile: string): PiSessionCollection {
 		delegatedCount: Math.max(0, sessionFiles.size - 1),
 		toolResults,
 		customMessages,
+		customEntries,
 		sessionFiles,
 	};
 }
@@ -98,11 +101,13 @@ function collectAttributedRecords(
 	cwd: string | undefined,
 	toolResults: AttributedToolResult[],
 	customMessages: AttributedCustomMessage[],
+	customEntries: unknown[],
 	excludedEntryIds?: ReadonlySet<string>,
 ): void {
 	for (const entry of entries) {
 		const record = asRecord(entry);
 		if (typeof record?.id === "string" && excludedEntryIds?.has(record.id)) continue;
+		if (record?.type === "custom") customEntries.push(record);
 		if (record?.type === "custom_message" && typeof record.customType === "string") {
 			customMessages.push({
 				sessionFile,

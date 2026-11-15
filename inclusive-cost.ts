@@ -9,6 +9,7 @@ import { collectFerris } from "./collectors/ferris.js";
 import { collectHerdrSessions } from "./collectors/herdr-sessions.js";
 import { collectJ0k3r } from "./collectors/j0k3r.js";
 import { collectLite } from "./collectors/lite.js";
+import { collectOm } from "./collectors/om.js";
 import { collectMinimal } from "./collectors/minimal.js";
 import { collectPiSessions } from "./collectors/pi-sessions.js";
 import { collectTaskflow } from "./collectors/taskflow.js";
@@ -19,6 +20,9 @@ interface CostTotals {
 	direct: number;
 	inclusive: number;
 	foldedCount: number;
+	omCost: number;
+	omCount: number;
+	omUnknownCount: number;
 }
 
 export default function inclusiveCost(pi: ExtensionAPI): void {
@@ -40,6 +44,9 @@ export default function inclusiveCost(pi: ExtensionAPI): void {
 				`Inclusive (+ subagents & delegated work): $${totals.inclusive.toFixed(2)}`,
 				`Subagent/delegated contributions folded in: ${totals.foldedCount}`,
 			];
+			if (totals.omCount > 0 || totals.omUnknownCount > 0) {
+				lines.push(`OM: $${totals.omCost.toFixed(2)} (${totals.omCount} contributions, ${totals.omUnknownCount} unknown)`);
+			}
 			ctx.ui.notify(lines.join("\n"), "info");
 		},
 	});
@@ -48,11 +55,11 @@ export default function inclusiveCost(pi: ExtensionAPI): void {
 function updateStatus(ctx: ExtensionContext): void {
 	const totals = computeTotals(ctx);
 	const delegatedCount = totals?.foldedCount ?? 0;
-	if (!totals || delegatedCount === 0) {
+	if (!totals || delegatedCount === 0 && totals.omUnknownCount === 0) {
 		ctx.ui.setStatus(STATUS_KEY, undefined);
 		return;
 	}
-	ctx.ui.setStatus(STATUS_KEY, ctx.ui.theme.fg("dim", `$${totals.inclusive.toFixed(2)} (incl)`));
+	ctx.ui.setStatus(STATUS_KEY, ctx.ui.theme.fg("dim", `$${totals.inclusive.toFixed(2)} (incl${totals.omUnknownCount ? `, OM unknown: ${totals.omUnknownCount}` : ""})`));
 }
 
 function computeTotals(ctx: ExtensionContext): CostTotals | null {
@@ -75,10 +82,14 @@ function computeTotals(ctx: ExtensionContext): CostTotals | null {
 	const herdr = collectHerdrSessions(sessions.toolResults, sessions.customMessages, sessions.sessionFiles);
 	const lite = collectLite(sessions.toolResults, sessions.customMessages);
 	const minimal = collectMinimal(rootFile);
+	const om = collectOm(sessions.customEntries);
 	const taskflow = collectTaskflow(sessions.toolResults);
 	return {
 		direct: sessions.directCost,
-		inclusive: sessions.directCost + sessions.delegatedCost + archimedes.cost + bacnh85.cost + better.cost + dynamicWorkflows.cost + fabric.cost + ferris.cost + herdr.cost + j0k3r.cost + lite.cost + minimal.cost + taskflow.cost,
-		foldedCount: sessions.delegatedCount + archimedes.count + bacnh85.count + better.count + dynamicWorkflows.count + fabric.count + ferris.count + herdr.count + j0k3r.count + lite.count + minimal.count + taskflow.count,
+		inclusive: sessions.directCost + sessions.delegatedCost + archimedes.cost + bacnh85.cost + better.cost + dynamicWorkflows.cost + fabric.cost + ferris.cost + herdr.cost + j0k3r.cost + lite.cost + minimal.cost + taskflow.cost + om.cost,
+		foldedCount: sessions.delegatedCount + archimedes.count + bacnh85.count + better.count + dynamicWorkflows.count + fabric.count + ferris.count + herdr.count + j0k3r.count + lite.count + minimal.count + taskflow.count + om.count,
+		omCost: om.cost,
+		omCount: om.count,
+		omUnknownCount: om.unknownCount,
 	};
 }
