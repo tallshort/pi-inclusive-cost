@@ -24,6 +24,71 @@ test("/cost includes @gotgenes task sessions stored as tasks/*.jsonl", async (t)
 	].join("\n"));
 });
 
+test("/cost includes deduplicated OM custom entries across sessions", async (t) => {
+	const root = temporaryDirectory(t);
+	const rootFile = path.join(root, "root.jsonl");
+	const childFile = path.join(root, "root", "worker", "session.jsonl");
+	const om = (id: string, stage: string, cost: number) => customEntry("om.worker-usage", {
+		id, stage, model: "model", usage: omTestUsage(cost),
+	});
+	writeSession(rootFile, { id: "root", cwd: root, cost: 1, extra: [
+		om("a", "observer", 0.2), om("a", "observer", 0.3), om("b", "reflector", 0.4),
+		om("bad", "invalid", 50), customEntry("other", { id: "other", usage: omTestUsage(50) }),
+		customEntry("om.worker-usage", { id: "invalid", stage: "dropper", model: "model", usage: { cost: { total: -1 } } }),
+	] });
+	writeSession(childFile, { id: "child", cwd: root, cost: 0.1, extra: [
+		om("a", "observer", 0.2), om("c", "dropper", 0.5),
+	] });
+	assert.equal(await invokeCost(rootFile), [
+		"Direct (this thread): $1.00",
+		"Inclusive (+ subagents & delegated work): $2.30",
+		"Subagent/delegated contributions folded in: 4",
+		"OM: $1.20 (3 contributions, 1 unknown)",
+	].join("\n"));
+});
+
+test("OM reports unknown usage once per ID and prefers valid usage", async (t) => {
+	const root = temporaryDirectory(t);
+	const rootFile = path.join(root, "root.jsonl");
+	const entry = (id: string, usage: unknown, stopReason?: string) => customEntry("om.worker-usage", {
+		id, stage: "observer", model: "model", usage, stopReason,
+	});
+	const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { total: 0 } };
+	writeSession(rootFile, { id: "root", cwd: root, cost: 1, extra: [
+		entry("missing", undefined), entry("missing", undefined),
+		entry("invalid", { cost: { total: -1 } }), entry("aborted", zero, "aborted"),
+		entry("error", zero, "error"), entry("resolved", undefined), entry("resolved", omTestUsage(0.3)),
+		entry("resolved", zero, "error"), entry("free", zero, "stop"),
+		entry("partial", omTestUsage(0.2), "error"),
+		entry("reasoning", { ...zero, reasoning: 2, cost: { total: 0.1 } }, "aborted"),
+	] });
+	assert.equal(await invokeCost(rootFile), [
+		"Direct (this thread): $1.00",
+		"Inclusive (+ subagents & delegated work): $1.60",
+		"Subagent/delegated contributions folded in: 4",
+		"OM: $0.60 (4 contributions, 4 unknown)",
+	].join("\n"));
+});
+
+test("OM unknown-only usage is visible in /cost and status", async (t) => {
+	const root = temporaryDirectory(t);
+	const rootFile = path.join(root, "root.jsonl");
+	writeSession(rootFile, { id: "root", cwd: root, cost: 1, extra: [
+		customEntry("om.worker-usage", { id: "missing", stage: "dropper", model: "model" }),
+	] });
+	assert.match(await invokeCost(rootFile), /OM: \$0\.00 \(0 contributions, 1 unknown\)/);
+	let onStart: ((event: unknown, ctx: unknown) => void) | undefined;
+	inclusiveCost({ on: (name: string, handler: typeof onStart) => { if (name === "session_start") onStart = handler; },
+		registerCommand: () => {} } as never);
+	let status: string | undefined;
+	assert.ok(onStart);
+	onStart({}, { sessionManager: { getSessionFile: () => rootFile }, ui: {
+		setStatus: (_key: string, text: string | undefined) => { status = text; },
+		theme: { fg: (_color: string, text: string) => text },
+	} });
+	assert.equal(status, "$1.00 (incl, OM unknown: 1)");
+});
+
 test("j0k3r tool results use greatest per-attempt cost and keep continuations distinct", async (t) => {
 	const sessionDir = temporaryDirectory(t);
 	const rootFile = path.join(sessionDir, "root.jsonl");
@@ -1824,4 +1889,9 @@ function writeDynamicWorkflowHead(
 		summary: { total: 1, usage: index.tokenUsage },
 	}));
 	return file;
+}
+
+function omTestUsage(cost: number): unknown {
+	return { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
+		cost: { input: cost, output: 0, cacheRead: 0, cacheWrite: 0, total: cost } };
 }

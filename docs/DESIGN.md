@@ -37,6 +37,7 @@ dynamic-workflow:<run-id>
 fabric:<run-id>
 taskflow:<run-id>:<trace-line>
 taskflow-fallback:<execution-fingerprint>
+om:<worker-usage-id>
 ```
 
 A key is inserted once into the aggregate map. Collector-specific rules decide which persisted records represent paid calls.
@@ -56,7 +57,10 @@ A key is inserted once into the aggregate map. Collector-specific rules decide w
 | `@ferris1225/pi-subagents` | Attributed launch identities plus cumulative usage in persisted `subagent_status` results | Parent session path + run ID |
 | Pi Dynamic Workflows | Cumulative `index.tokenUsage.cost` in an exactly attributed persisted v2 run head | `dynamic-workflow:<run-id>` |
 | Pi Fabric | Attributed run records in `fabric_exec` rendered output or successful `details.audits[].result` entries | `fabric:<run-id>` |
+| OM | `om.worker-usage` custom entries in attributed Sessions | Worker usage ID across the session tree; greatest valid cost wins, or unknown if none is valid |
 | Pi Taskflow | Usage-bearing events in an attributed run trace | `taskflow:<run-id>:<trace-line>` |
+
+OM entries with missing or invalid cost are unknown. Error or aborted entries with all standard token counts zero are also unknown. A valid cost for the same ID takes precedence.
 
 ## Supported extensions
 
@@ -96,6 +100,7 @@ A key is inserted once into the aggregate map. Collector-specific rules decide w
 - `collectors/fabric.ts` owns Fabric result parsing, run deduplication, and export fallback.
 - `collectors/ferris.ts` owns Ferris launch/status attribution, deduplication, and explicit-session fallback.
 - `collectors/j0k3r.ts` owns j0k3r task-result attribution, attempt deduplication, and explicit-session fallback.
+- `collectors/om.ts` owns OM custom-entry validation and usage ID deduplication.
 - `collectors/taskflow.ts` owns Taskflow run lookup, trace accounting, and snapshot fallback.
 - `collectors/shared.ts` contains internal record, contribution, and JSON-file helpers shared by collectors.
 
