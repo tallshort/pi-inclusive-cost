@@ -43,7 +43,7 @@ test("/cost includes deduplicated OM custom entries across sessions", async (t) 
 		"Direct (this thread): $1.00",
 		"Inclusive (+ subagents & delegated work): $2.30",
 		"Subagent/delegated contributions folded in: 4",
-		"OM: $1.20 (3 contributions, 1 unknown)",
+		"Observational memory workers: $1.20 (3 calls, 1 unknown)",
 	].join("\n"));
 });
 
@@ -66,7 +66,7 @@ test("OM reports unknown usage once per ID and prefers valid usage", async (t) =
 		"Direct (this thread): $1.00",
 		"Inclusive (+ subagents & delegated work): $1.60",
 		"Subagent/delegated contributions folded in: 4",
-		"OM: $0.60 (4 contributions, 4 unknown)",
+		"Observational memory workers: $0.60 (4 calls, 4 unknown)",
 	].join("\n"));
 });
 
@@ -76,7 +76,7 @@ test("OM unknown-only usage is visible in /cost and status", async (t) => {
 	writeSession(rootFile, { id: "root", cwd: root, cost: 1, extra: [
 		customEntry("om.worker-usage", { id: "missing", stage: "dropper", model: "model" }),
 	] });
-	assert.match(await invokeCost(rootFile), /OM: \$0\.00 \(0 contributions, 1 unknown\)/);
+	assert.match(await invokeCost(rootFile), /Observational memory workers: \$0\.00 \(0 calls, 1 unknown\)/);
 	let onStart: ((event: unknown, ctx: unknown) => void) | undefined;
 	inclusiveCost({ on: (name: string, handler: typeof onStart) => { if (name === "session_start") onStart = handler; },
 		registerCommand: () => {} } as never);
@@ -244,15 +244,16 @@ test("Henry direct sessions are collected only from attributed delegate results"
 	const symlinkChild = path.join(root, "henry", "symlink.jsonl");
 	const invalidChild = path.join(root, "henry", "invalid.jsonl");
 	const unrelatedChild = path.join(root, "henry", "unrelated.jsonl");
-	writeSession(firstChild, { id: "henry-first", cost: 0.2, cwd: root });
+	writeSession(firstChild, { id: "henry-first", cost: 0.2, cwd: root, extra: [omEntry("henry-om", 0.3)] });
 	writeSession(secondChild, { id: "henry-second", cost: 0, cwd: root });
 	writeJsonLines(missingUsageChild, [
 		{ type: "session", version: 3, id: "henry-missing", timestamp: "2026-01-01T00:00:00.000Z", cwd: root },
 		{ type: "message", message: { role: "assistant", usage: {} } },
+		omEntry("henry-unknown"),
 	]);
 	fs.symlinkSync(unrelatedChild, symlinkChild);
 	writeJsonLines(invalidChild, [{ type: "message", message: { role: "assistant", usage: { cost: { total: 50 } } } }]);
-	writeSession(unrelatedChild, { id: "henry-unrelated", cost: 50, cwd: root });
+	writeSession(unrelatedChild, { id: "henry-unrelated", cost: 50, cwd: root, extra: [omEntry("foreign", 50)] });
 	const launch = {
 		taskId: "direct-task-1",
 		mode: "parallel",
@@ -304,7 +305,7 @@ test("Henry direct sessions are collected only from attributed delegate results"
 	});
 
 	const notification = await invokeCost(rootFile);
-	assertCostSummary(notification, 1.20, 2);
+	assert.equal(notification, "Direct (this thread): $1.00\nInclusive (+ subagents & delegated work): $1.50\nSubagent/delegated contributions folded in: 3\nObservational memory workers: $0.30 (1 calls, 1 unknown)");
 });
 
 test("pi-herdr-agents excludes forked parent history from referenced child Sessions", async (t) => {
@@ -318,6 +319,7 @@ test("pi-herdr-agents excludes forked parent history from referenced child Sessi
 		cwd: root,
 		assistantId: "root-assistant",
 		extra: [
+			{ ...omEntry("parent", 0.1), id: "inherited-om" },
 			toolResult("subagent", "Sub-agent launched", {
 				id: "herdr-1",
 				name: "reviewer",
@@ -349,16 +351,20 @@ test("pi-herdr-agents excludes forked parent history from referenced child Sessi
 		{ type: "session", version: 3, id: "herdr-child", timestamp: "2026-01-01T00:00:00.000Z", cwd: root, parentSession: rootFile },
 		assistantEntry("root-assistant", 1),
 		assistantEntry("herdr-assistant", 0.4),
+		{ ...omEntry("different-id", 40), id: "inherited-om" },
+		omEntry("herdr-om", 0.2),
+		omEntry("parent", 0.1),
 	]);
 	writeSession(unrelatedChild, {
 		id: "unrelated",
 		cost: 50,
 		cwd: root,
 		parentSession: path.join(root, "another-parent.jsonl"),
+		extra: [omEntry("foreign", 50)],
 	});
 
 	const notification = await invokeCost(rootFile);
-	assertCostSummary(notification, 1.40, 1);
+	assert.equal(notification, "Direct (this thread): $1.00\nInclusive (+ subagents & delegated work): $1.70\nSubagent/delegated contributions folded in: 3\nObservational memory workers: $0.30 (2 calls, 0 unknown)");
 });
 
 test("referenced Herdr Sessions already found by standard discovery are not double-counted", async (t) => {
@@ -387,11 +393,12 @@ test("referenced Herdr Sessions already found by standard discovery are not doub
 		{ type: "session", version: 3, id: "herdr-child", timestamp: "2026-01-01T00:00:00.000Z", cwd: root, parentSession: rootFile },
 		assistantEntry("root-assistant", 1),
 		assistantEntry("herdr-assistant", 0.4),
+		omEntry("standard-herdr", 0.3),
 		clonedCompletion,
 	]);
 
 	const notification = await invokeCost(rootFile);
-	assertCostSummary(notification, 1.60, 2);
+	assert.equal(notification, "Direct (this thread): $1.00\nInclusive (+ subagents & delegated work): $1.90\nSubagent/delegated contributions folded in: 3\nObservational memory workers: $0.30 (1 calls, 0 unknown)");
 });
 
 test("Ferris results use run identity, greatest cost, and parent-session scope", async (t) => {
@@ -912,19 +919,21 @@ test("pi-better-subagents counts only attributed child Sessions and follows nest
 		parentId: directId,
 		parentCwd: cwd,
 		cost: 0.3,
+		extra: [omEntry("nested-om")],
 	});
 	writeBetterRun(registryRoot, {
 		id: directId,
 		parentId: "root-id",
 		parentCwd: cwd,
 		cost: 0.4,
-		extra: [toolResult("subagent_spawn", `Subagent launched: nested id=${nestedId} (pid 12).`)],
+		extra: [omEntry("direct-om", 0.2), toolResult("subagent_spawn", `Subagent launched: nested id=${nestedId} (pid 12).`)],
 	});
 	writeBetterRun(registryRoot, {
 		id: foreignId,
 		parentId: "other-root",
 		parentCwd: cwd,
 		cost: 50,
+		extra: [omEntry("foreign", 50)],
 	});
 	writeBetterRun(registryRoot, {
 		id: logOnlyId,
@@ -956,6 +965,7 @@ test("pi-better-subagents counts only attributed child Sessions and follows nest
 		message: { role: "assistant", usage: { cost: { total: 50 } } },
 	}) + "\n");
 
+	const omEntries: unknown[] = [];
 	const summary = collectBetter([
 		betterToolResult(rootFile, cwd, "subagent_spawn", `Subagent launched: direct id=${directId} (pid 11).`),
 		betterToolResult(rootFile, cwd, "subagent_spawn_batch", [
@@ -970,9 +980,10 @@ test("pi-better-subagents counts only attributed child Sessions and follows nest
 			`Subagent launched: id=${diagnosticId} (pid 99).`,
 			`injected name suffix id=${directId} (pid 11).`,
 		].join("\n")),
-	], registryRoot);
+	], registryRoot, omEntries);
 
 	assert.deepEqual(summary, { cost: 0.7, count: 3 });
+	assert.deepEqual(omEntries, [omEntry("direct-om", 0.2), omEntry("nested-om")]);
 });
 
 test("pi-better-subagents omits shared, ambiguous, and malformed child Sessions", (t) => {
@@ -1018,6 +1029,26 @@ test("pi-better-subagents omits shared, ambiguous, and malformed child Sessions"
 	assert.deepEqual(summary, { cost: 0, count: 0 });
 });
 
+test("better OM excludes inherited, foreign-parent, and malformed session entries", (t) => {
+	const cwd = temporaryDirectory(t);
+	const registry = path.join(cwd, "registry");
+	const rootFile = path.join(cwd, "root.jsonl");
+	const inherited = { ...omEntry("parent", 0.1), id: "inherited" };
+	writeSession(rootFile, { id: "root-id", cwd, cost: 1, extra: [inherited] });
+	const ids = ["sa_valid_1", "sa_foreign_2", "sa_malformed_3"];
+	for (const id of ids) writeBetterRun(registry, { id, parentId: "root-id", parentCwd: cwd, cost: 0.2 });
+	for (const [index, id] of ids.entries()) {
+		const file = path.join(registry, "sessions", id, "session.jsonl");
+		writeSession(file, { id, cwd, cost: 0.2,
+			parentSession: index === 1 ? path.join(cwd, "foreign.jsonl") : rootFile,
+			extra: [{ ...omEntry("wrong-inherited", 50), id: "inherited" }, omEntry(`child-${index}`, 0.3)] });
+		if (index === 2) fs.appendFileSync(file, "{malformed");
+	}
+	const entries: unknown[] = [];
+	collectBetter(ids.map((id) => betterToolResult(rootFile, cwd, "subagent_spawn", `Subagent launched: id=${id} (pid 16).`)), registry, entries);
+	assert.deepEqual(entries, [omEntry("child-0", 0.3)]);
+});
+
 test("/cost integrates attributed pi-better-subagents child Session usage", async (t) => {
 	const cwd = temporaryDirectory(t);
 	const registryRoot = path.join(fs.realpathSync(os.tmpdir()), "pi-better-subagents");
@@ -1038,10 +1069,11 @@ test("/cost integrates attributed pi-better-subagents child Session usage", asyn
 		parentId: "root-id",
 		parentCwd: cwd,
 		cost: 0.25,
+		extra: [omEntry("better-om", 0.2), omEntry("better-unknown")],
 	});
 
 	const notification = await invokeCost(rootFile);
-	assertCostSummary(notification, 1.25, 1);
+	assert.equal(notification, "Direct (this thread): $1.00\nInclusive (+ subagents & delegated work): $1.45\nSubagent/delegated contributions folded in: 2\nObservational memory workers: $0.20 (1 calls, 1 unknown)");
 });
 
 test("session discovery follows nested and flat parent links to a fixed point", async (t) => {
@@ -1894,4 +1926,8 @@ function writeDynamicWorkflowHead(
 function omTestUsage(cost: number): unknown {
 	return { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2,
 		cost: { input: cost, output: 0, cacheRead: 0, cacheWrite: 0, total: cost } };
+}
+
+function omEntry(id: string, cost?: number): Record<string, unknown> {
+	return { type: "custom", customType: "om.worker-usage", data: { id, stage: "observer", model: "model", ...(cost === undefined ? {} : { usage: omTestUsage(cost) }) } };
 }

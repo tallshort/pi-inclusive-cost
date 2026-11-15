@@ -8,6 +8,8 @@ import {
 	contentText,
 	finiteNonNegative,
 	readJsonFile,
+	readJsonLines,
+	sessionEntryIds,
 	sumContributions,
 	type AttributedToolResult,
 	type CollectorSummary,
@@ -27,23 +29,26 @@ interface ParentIdentity {
 interface RunReference {
 	runId: string;
 	parent: ParentIdentity;
+	parentFile: string;
 }
 
 interface SessionScan {
 	cost?: number;
 	nested: RunReference[];
+	omEntries: unknown[];
 }
 
 export function collectBetter(
 	toolResults: AttributedToolResult[],
 	registryRoot = defaultRegistryRoot(),
+	omEntries: unknown[] = [],
 ): CollectorSummary {
 	const queue: RunReference[] = [];
 	const parentCache = new Map<string, ParentIdentity | null>();
 	for (const result of toolResults) {
 		const parent = sessionIdentity(result.sessionFile, parentCache);
 		if (!parent) continue;
-		for (const runId of extractRunIds(result.toolName, result.content)) queue.push({ runId, parent });
+		for (const runId of extractRunIds(result.toolName, result.content)) queue.push({ runId, parent, parentFile: result.sessionFile });
 	}
 
 	const contributions = new Map<string, number>();
@@ -57,9 +62,10 @@ export function collectBetter(
 		if (!validRunMeta(registryRoot, reference)) continue;
 		const sessionFile = findRunSessionFile(registryRoot, reference.runId);
 		if (!sessionFile) continue;
-		const scan = scanRunSession(sessionFile, reference.runId);
+		const scan = scanRunSession(sessionFile, reference.runId, reference.parentFile);
 		if (!scan) continue;
 		processed.add(reference.runId);
+		omEntries.push(...scan.omEntries);
 		if (scan.cost !== undefined) contributions.set(`better:${reference.runId}`, scan.cost);
 		queue.push(...scan.nested);
 	}
@@ -212,20 +218,36 @@ function identityFromHeader(value: unknown): ParentIdentity | null {
 		: null;
 }
 
-function scanRunSession(file: string, expectedSessionId: string): SessionScan | null {
+function scanRunSession(file: string, expectedSessionId: string, parentFile: string): SessionScan | null {
 	let validHeader = false;
 	let foundCost = false;
 	let cost = 0;
 	const nested: RunReference[] = [];
+	const omEntries: unknown[] = [];
+	let inheritedIds: ReadonlySet<string> | undefined;
+	let acceptOm = true;
 	let parent: ParentIdentity | undefined;
 	const complete = visitJsonLines(file, (value, index) => {
 		if (index === 0) {
 			parent = identityFromHeader(value) ?? undefined;
 			if (!parent || parent.sessionId !== expectedSessionId) return false;
+			const header = asRecord(value);
+			if (typeof header?.parentSession === "string") {
+				try {
+					acceptOm = fs.realpathSync(header.parentSession) === fs.realpathSync(parentFile);
+					if (acceptOm) {
+						const parentEntries = readJsonLines(parentFile);
+						acceptOm = asRecord(parentEntries[0])?.type === "session";
+						if (acceptOm) inheritedIds = sessionEntryIds(parentEntries);
+					}
+				} catch { acceptOm = false; }
+			}
 			validHeader = true;
 			return true;
 		}
 		const record = asRecord(value);
+		if (acceptOm && record?.type === "custom" && record.customType === "om.worker-usage"
+			&& !(typeof record.id === "string" && inheritedIds?.has(record.id))) omEntries.push(record);
 		if (!validHeader || record?.type !== "message") return true;
 		const message = asRecord(record.message);
 		if (message?.role === "assistant") {
@@ -238,12 +260,12 @@ function scanRunSession(file: string, expectedSessionId: string): SessionScan | 
 			}
 		}
 		if (message?.role === "toolResult" && typeof message.toolName === "string" && parent) {
-			for (const runId of extractRunIds(message.toolName, message.content)) nested.push({ runId, parent });
+			for (const runId of extractRunIds(message.toolName, message.content)) nested.push({ runId, parent, parentFile: file });
 		}
 		return true;
 	});
 	if (!complete || !validHeader) return null;
-	return { cost: foundCost ? cost : undefined, nested };
+	return { cost: foundCost ? cost : undefined, nested, omEntries };
 }
 
 function visitJsonLines(

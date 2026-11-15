@@ -31,6 +31,7 @@ export function collectHerdrSessions(
 	toolResults: AttributedToolResult[],
 	customMessages: AttributedCustomMessage[],
 	alreadyCollectedFiles: ReadonlySet<string>,
+	omEntries: unknown[],
 ): CollectorSummary {
 	const references = new Map<string, SessionReference>();
 	const henryLaunches = new Map<string, HenryLaunch>();
@@ -81,6 +82,11 @@ export function collectHerdrSessions(
 				parentIds.set(parentFile, ids);
 			}
 			inheritedIds = ids;
+		}
+		for (const entry of entries) {
+			const record = asRecord(entry);
+			if (record?.type === "custom" && record.customType === "om.worker-usage"
+				&& !(typeof record.id === "string" && inheritedIds?.has(record.id))) omEntries.push(record);
 		}
 		const summary = assistantCostSummary(entries, inheritedIds);
 		if (summary.pricedMessages === 0) continue;

@@ -45,7 +45,7 @@ export default function inclusiveCost(pi: ExtensionAPI): void {
 				`Subagent/delegated contributions folded in: ${totals.foldedCount}`,
 			];
 			if (totals.omCount > 0 || totals.omUnknownCount > 0) {
-				lines.push(`OM: $${totals.omCost.toFixed(2)} (${totals.omCount} contributions, ${totals.omUnknownCount} unknown)`);
+				lines.push(`Observational memory workers: $${totals.omCost.toFixed(2)} (${totals.omCount} calls, ${totals.omUnknownCount} unknown)`);
 			}
 			ctx.ui.notify(lines.join("\n"), "info");
 		},
@@ -74,12 +74,12 @@ function computeTotals(ctx: ExtensionContext): CostTotals | null {
 	const sessions = collectPiSessions(rootFile);
 	const archimedes = collectArchimedes(sessions.toolResults);
 	const bacnh85 = collectBacnh85(sessions.toolResults, sessions.customMessages);
-	const better = collectBetter(sessions.toolResults);
+	const better = collectBetter(sessions.toolResults, undefined, sessions.customEntries);
 	const dynamicWorkflows = collectDynamicWorkflows(sessions.toolResults);
 	const fabric = collectFabric(rootFile, sessions.toolResults);
 	const ferris = collectFerris(sessions.toolResults);
 	const j0k3r = collectJ0k3r(sessions.toolResults);
-	const herdr = collectHerdrSessions(sessions.toolResults, sessions.customMessages, sessions.sessionFiles);
+	const herdr = collectHerdrSessions(sessions.toolResults, sessions.customMessages, sessions.sessionFiles, sessions.customEntries);
 	const lite = collectLite(sessions.toolResults, sessions.customMessages);
 	const minimal = collectMinimal(rootFile);
 	const om = collectOm(sessions.customEntries);
