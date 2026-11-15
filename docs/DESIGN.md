@@ -57,7 +57,7 @@ A key is inserted once into the aggregate map. Collector-specific rules decide w
 | `@ferris1225/pi-subagents` | Attributed launch identities plus cumulative usage in persisted `subagent_status` results | Parent session path + run ID |
 | Pi Dynamic Workflows | Cumulative `index.tokenUsage.cost` in an exactly attributed persisted v2 run head | `dynamic-workflow:<run-id>` |
 | Pi Fabric | Attributed run records in `fabric_exec` rendered output or successful `details.audits[].result` entries | `fabric:<run-id>` |
-| OM | `om.worker-usage` custom entries in attributed Sessions | Worker usage ID across the session tree; greatest valid cost wins, or unknown if none is valid |
+| OM | `om.worker-usage` custom entries in attributed Sessions | Worker usage ID across attributed Sessions; greatest valid cost wins, or unknown if none is valid |
 | Pi Taskflow | Usage-bearing events in an attributed run trace | `taskflow:<run-id>:<trace-line>` |
 
 OM entries with missing or invalid cost are unknown. Error or aborted entries with all standard token counts zero are also unknown. A valid cost for the same ID takes precedence.
@@ -250,11 +250,12 @@ Any future collector must start from references persisted in the current parent 
 
 ## Refresh and presentation
 
-Collection runs on `session_start`, `turn_end`, `agent_end`, and `/cost`. The statusline shows the inclusive total only when at least one attributed delegated contribution exists. `/cost` presents `Direct (this thread)`, `Inclusive (+ subagents & delegated work)`, and `Subagent/delegated contributions folded in`; collector-specific accounting remains internal.
+Collection runs on `session_start`, `turn_end`, `agent_end`, and `/cost`. The statusline shows the inclusive total when an attributed delegated contribution or unknown OM usage exists. `/cost` presents `Direct (this thread)`, `Inclusive (+ subagents & delegated work)`, and `Subagent/delegated contributions folded in`. When OM entries are present, an `Observational memory workers` line shows their known cost, number of calls with known cost, and number of calls with unknown cost. The statusline flags unknown OM usage, which is excluded from the inclusive amount.
 
 ## Known limitations
 
 - Unpersisted/headless children without a stable parent link are not counted.
+- External Herdr child Sessions are not scanned for further delegated Sessions, so their nested delegated costs and OM usage are not counted unless discovered through another supported path.
 - Artifacts-only subagent transcripts are not counted.
 - Fabric calls whose persisted rendered output and structured audit details both hide every run ID cannot be associated with the chat.
 - Fabric exports redirected outside the standard agent session tree are not discovered automatically.
