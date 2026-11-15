@@ -250,7 +250,7 @@ Any future collector must start from references persisted in the current parent 
 
 ## Refresh and presentation
 
-Collection runs on `session_start`, `turn_end`, `agent_end`, and `/cost`. The statusline shows the inclusive total when an attributed delegated contribution or unknown OM usage exists. `/cost` presents `Direct (this thread)`, `Inclusive (+ subagents & delegated work)`, and `Subagent/delegated contributions folded in`. When OM entries are present, an `Observational memory workers` line shows their known cost, number of calls with known cost, and number of calls with unknown cost. The statusline flags unknown OM usage, which is excluded from the inclusive amount.
+Collection runs on `session_start`, `turn_end`, `agent_end`, and `/cost`. The statusline shows the inclusive total when an attributed delegated contribution or unknown OM usage exists. `/cost` lists direct cost, included subagent and delegated cost, optional observational memory worker cost, and finally the inclusive total. OM `priced` and `unknown` counts are separate. The total excludes unknown costs and work that cannot be attributed.
 
 ## Known limitations
 
