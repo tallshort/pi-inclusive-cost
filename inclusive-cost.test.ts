@@ -19,8 +19,8 @@ test("/cost includes @gotgenes task sessions stored as tasks/*.jsonl", async (t)
 	const notification = await invokeCost(rootFile);
 	assert.equal(notification, [
 		"Direct (this thread): $1.25",
-		"Inclusive (+ subagents & delegated work): $2.00",
-		"Subagent/delegated contributions folded in: 1",
+		"Subagents and delegated work: $0.75 (1 contribution included)",
+		"Inclusive total: $2.00 (known costs only)",
 	].join("\n"));
 });
 
@@ -41,9 +41,9 @@ test("/cost includes deduplicated OM custom entries across sessions", async (t) 
 	] });
 	assert.equal(await invokeCost(rootFile), [
 		"Direct (this thread): $1.00",
-		"Inclusive (+ subagents & delegated work): $2.30",
-		"Subagent/delegated contributions folded in: 4",
-		"Observational memory workers: $1.20 (3 calls, 1 unknown)",
+		"Subagents and delegated work: $0.10 (1 contribution included)",
+		"Observational memory workers: $1.20 (3 priced, 1 unknown)",
+		"Inclusive total: $2.30 (known costs only)",
 	].join("\n"));
 });
 
@@ -64,9 +64,9 @@ test("OM reports unknown usage once per ID and prefers valid usage", async (t) =
 	] });
 	assert.equal(await invokeCost(rootFile), [
 		"Direct (this thread): $1.00",
-		"Inclusive (+ subagents & delegated work): $1.60",
-		"Subagent/delegated contributions folded in: 4",
-		"Observational memory workers: $0.60 (4 calls, 4 unknown)",
+		"Subagents and delegated work: $0.00 (0 contributions included)",
+		"Observational memory workers: $0.60 (4 priced, 4 unknown)",
+		"Inclusive total: $1.60 (known costs only)",
 	].join("\n"));
 });
 
@@ -76,7 +76,7 @@ test("OM unknown-only usage is visible in /cost and status", async (t) => {
 	writeSession(rootFile, { id: "root", cwd: root, cost: 1, extra: [
 		customEntry("om.worker-usage", { id: "missing", stage: "dropper", model: "model" }),
 	] });
-	assert.match(await invokeCost(rootFile), /Observational memory workers: \$0\.00 \(0 calls, 1 unknown\)/);
+	assert.match(await invokeCost(rootFile), /Observational memory workers: \$0\.00 \(0 priced, 1 unknown\)/);
 	let onStart: ((event: unknown, ctx: unknown) => void) | undefined;
 	inclusiveCost({ on: (name: string, handler: typeof onStart) => { if (name === "session_start") onStart = handler; },
 		registerCommand: () => {} } as never);
@@ -305,7 +305,7 @@ test("Henry direct sessions are collected only from attributed delegate results"
 	});
 
 	const notification = await invokeCost(rootFile);
-	assert.equal(notification, "Direct (this thread): $1.00\nInclusive (+ subagents & delegated work): $1.50\nSubagent/delegated contributions folded in: 3\nObservational memory workers: $0.30 (1 calls, 1 unknown)");
+	assert.equal(notification, "Direct (this thread): $1.00\nSubagents and delegated work: $0.20 (2 contributions included)\nObservational memory workers: $0.30 (1 priced, 1 unknown)\nInclusive total: $1.50 (known costs only)");
 });
 
 test("pi-herdr-agents excludes forked parent history from referenced child Sessions", async (t) => {
@@ -364,7 +364,7 @@ test("pi-herdr-agents excludes forked parent history from referenced child Sessi
 	});
 
 	const notification = await invokeCost(rootFile);
-	assert.equal(notification, "Direct (this thread): $1.00\nInclusive (+ subagents & delegated work): $1.70\nSubagent/delegated contributions folded in: 3\nObservational memory workers: $0.30 (2 calls, 0 unknown)");
+	assert.equal(notification, "Direct (this thread): $1.00\nSubagents and delegated work: $0.40 (1 contribution included)\nObservational memory workers: $0.30 (2 priced, 0 unknown)\nInclusive total: $1.70 (known costs only)");
 });
 
 test("referenced Herdr Sessions already found by standard discovery are not double-counted", async (t) => {
@@ -398,7 +398,7 @@ test("referenced Herdr Sessions already found by standard discovery are not doub
 	]);
 
 	const notification = await invokeCost(rootFile);
-	assert.equal(notification, "Direct (this thread): $1.00\nInclusive (+ subagents & delegated work): $1.90\nSubagent/delegated contributions folded in: 3\nObservational memory workers: $0.30 (1 calls, 0 unknown)");
+	assert.equal(notification, "Direct (this thread): $1.00\nSubagents and delegated work: $0.60 (2 contributions included)\nObservational memory workers: $0.30 (1 priced, 0 unknown)\nInclusive total: $1.90 (known costs only)");
 });
 
 test("Ferris results use run identity, greatest cost, and parent-session scope", async (t) => {
@@ -1073,7 +1073,7 @@ test("/cost integrates attributed pi-better-subagents child Session usage", asyn
 	});
 
 	const notification = await invokeCost(rootFile);
-	assert.equal(notification, "Direct (this thread): $1.00\nInclusive (+ subagents & delegated work): $1.45\nSubagent/delegated contributions folded in: 2\nObservational memory workers: $0.20 (1 calls, 1 unknown)");
+	assert.equal(notification, "Direct (this thread): $1.00\nSubagents and delegated work: $0.25 (1 contribution included)\nObservational memory workers: $0.20 (1 priced, 1 unknown)\nInclusive total: $1.45 (known costs only)");
 });
 
 test("session discovery follows nested and flat parent links to a fixed point", async (t) => {
@@ -1448,8 +1448,8 @@ async function invokeCost(rootFile: string): Promise<string> {
 function assertCostSummary(notification: string, inclusive: number, foldedCount: number): void {
 	const lines = notification.split("\n");
 	assert.equal(lines.length, 3);
-	const inclusiveMatch = /\$(\d+\.\d{2})$/.exec(lines[1] ?? "");
-	const foldedMatch = /(\d+)$/.exec(lines[2] ?? "");
+	const inclusiveMatch = /Inclusive total: \$(\d+\.\d{2}) \(known costs only\)$/.exec(lines[2] ?? "");
+	const foldedMatch = /\((\d+) contributions? included\)$/.exec(lines[1] ?? "");
 	assert.ok(inclusiveMatch);
 	assert.ok(foldedMatch);
 	assert.equal(Number(inclusiveMatch[1]), inclusive);

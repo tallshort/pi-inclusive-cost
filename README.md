@@ -78,7 +78,7 @@ Support for a named subagent extension means its attributable persisted mode is 
 
 OM cost collection requires an observational-memory extension that writes `om.worker-usage` entries. Upstream OM 3.1.4 does not write these entries; the local `pi-observational-memory-worker-usage.patch` in the `pi_config` repository adds them. Calls made before the patch cannot be recovered from the session records.
 
-The statusline shows `$X.XX (incl)` whenever attributable delegated work exists. `/cost` keeps the compact three-line summary: `Direct (this thread)`, `Inclusive (+ subagents & delegated work)`, and `Subagent/delegated contributions folded in`. When OM entries are present, a fourth line such as `Observational memory workers: $0.10 (2 calls, 0 unknown)` reports the known cost, number of calls with known cost, and number of calls with unknown cost. The statusline also flags unknown OM usage; the inclusive amount excludes it. Refresh happens on session start, at the end of every turn, and when the agent run ends.
+The statusline shows `$X.XX (incl)` when attributable delegated work or unknown OM usage exists. `/cost` lists direct cost, included subagent and delegated cost, and, when OM records exist, observational memory worker cost. The final `Inclusive total` includes known costs only. For OM, `priced` counts records with known cost and `unknown` counts records without it. Unsupported or unattributed work may also be missing. Refresh happens on session start, at the end of every turn, and when the agent run ends.
 
 See [`docs/DESIGN.md`](docs/DESIGN.md) for persistence layouts, source precedence, resume/cache/recompute behavior, contribution keys, and deduplication invariants.
 

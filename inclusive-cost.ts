@@ -18,6 +18,7 @@ const STATUS_KEY = "00-inclusiveCost";
 
 interface CostTotals {
 	direct: number;
+	delegated: number;
 	inclusive: number;
 	foldedCount: number;
 	omCost: number;
@@ -41,12 +42,12 @@ export default function inclusiveCost(pi: ExtensionAPI): void {
 			}
 			const lines = [
 				`Direct (this thread): $${totals.direct.toFixed(2)}`,
-				`Inclusive (+ subagents & delegated work): $${totals.inclusive.toFixed(2)}`,
-				`Subagent/delegated contributions folded in: ${totals.foldedCount}`,
+				`Subagents and delegated work: $${totals.delegated.toFixed(2)} (${totals.foldedCount - totals.omCount} contribution${totals.foldedCount - totals.omCount === 1 ? "" : "s"} included)`,
 			];
 			if (totals.omCount > 0 || totals.omUnknownCount > 0) {
-				lines.push(`Observational memory workers: $${totals.omCost.toFixed(2)} (${totals.omCount} calls, ${totals.omUnknownCount} unknown)`);
+				lines.push(`Observational memory workers: $${totals.omCost.toFixed(2)} (${totals.omCount} priced, ${totals.omUnknownCount} unknown)`);
 			}
+			lines.push(`Inclusive total: $${totals.inclusive.toFixed(2)} (known costs only)`);
 			ctx.ui.notify(lines.join("\n"), "info");
 		},
 	});
@@ -84,9 +85,11 @@ function computeTotals(ctx: ExtensionContext): CostTotals | null {
 	const minimal = collectMinimal(rootFile);
 	const om = collectOm(sessions.customEntries);
 	const taskflow = collectTaskflow(sessions.toolResults);
+	const delegated = sessions.delegatedCost + archimedes.cost + bacnh85.cost + better.cost + dynamicWorkflows.cost + fabric.cost + ferris.cost + herdr.cost + j0k3r.cost + lite.cost + minimal.cost + taskflow.cost;
 	return {
 		direct: sessions.directCost,
-		inclusive: sessions.directCost + sessions.delegatedCost + archimedes.cost + bacnh85.cost + better.cost + dynamicWorkflows.cost + fabric.cost + ferris.cost + herdr.cost + j0k3r.cost + lite.cost + minimal.cost + taskflow.cost + om.cost,
+		delegated,
+		inclusive: sessions.directCost + delegated + om.cost,
 		foldedCount: sessions.delegatedCount + archimedes.count + bacnh85.count + better.count + dynamicWorkflows.count + fabric.count + ferris.count + herdr.count + j0k3r.count + lite.count + minimal.count + taskflow.count + om.count,
 		omCost: om.cost,
 		omCount: om.count,
