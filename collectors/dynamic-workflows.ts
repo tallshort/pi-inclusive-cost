@@ -70,10 +70,10 @@ export function collectDynamicWorkflows(
 function loadRunCost(workflowHome: string, runId: string, reference: RunReference): LoadedCost {
 	const modernRuns = path.join(workflowHome, "projects", projectKey(reference.cwd), "runs");
 	const legacyRuns = path.join(reference.cwd, ".pi", "workflows", "runs");
-	for (const runsRoot of [modernRuns, legacyRuns]) {
+	for (const [runsRoot, boundary] of [[modernRuns, workflowHome], [legacyRuns, reference.cwd]]) {
 		const runFile = path.join(runsRoot, `${runId}.json`);
-		if (!pathEntryExists(runFile)) continue;
-		const head = readRunHead(runFile, runsRoot);
+		if (!pathEntryExists(runFile, boundary)) continue;
+		const head = readRunHead(runFile, runsRoot, boundary);
 		if (!validRunHead(head)) return { status: "invalid" };
 		const index = asRecord(head.index);
 		if (index?.runId !== runId || index.parentSessionId !== reference.parentId) return { status: "invalid" };
@@ -85,15 +85,18 @@ function loadRunCost(workflowHome: string, runId: string, reference: RunReferenc
 	return { status: "missing" };
 }
 
-function readRunHead(file: string, runsRoot: string): Record<string, unknown> | null {
+function readRunHead(file: string, runsRoot: string, boundary: string): Record<string, unknown> | null {
 	let descriptor: number | undefined;
 	try {
 		const resolvedRoot = path.resolve(runsRoot);
 		const resolvedFile = path.resolve(file);
+		const relativeRoot = path.relative(path.resolve(boundary), resolvedRoot);
+		if (!relativeRoot || relativeRoot === ".." || relativeRoot.startsWith(`..${path.sep}`) || path.isAbsolute(relativeRoot)) return null;
+		if (fs.lstatSync(resolvedRoot).isSymbolicLink() || fs.lstatSync(resolvedFile).isSymbolicLink()) return null;
+		const expectedRoot = path.join(fs.realpathSync(boundary), relativeRoot);
 		const realRoot = fs.realpathSync(resolvedRoot);
 		const realFile = fs.realpathSync(resolvedFile);
-		if (realRoot !== resolvedRoot || realFile !== resolvedFile) return null;
-		if (!realFile.startsWith(`${realRoot}${path.sep}`)) return null;
+		if (realRoot !== expectedRoot || realFile !== path.join(expectedRoot, path.basename(resolvedFile))) return null;
 		const noFollow = fs.constants.O_NOFOLLOW ?? 0;
 		descriptor = fs.openSync(realFile, fs.constants.O_RDONLY | noFollow);
 		const stat = fs.fstatSync(descriptor);
@@ -118,13 +121,18 @@ function validRunHead(head: Record<string, unknown> | null): head is Record<stri
 	return Array.isArray(head.keys) && head.keys.every((key) => typeof key === "string");
 }
 
-function pathEntryExists(file: string): boolean {
-	try {
-		fs.lstatSync(file);
-		return true;
-	} catch (error) {
-		return asRecord(error)?.code !== "ENOENT";
+function pathEntryExists(file: string, boundary: string): boolean {
+	const root = path.resolve(boundary);
+	for (let entry = path.resolve(file); entry !== root; entry = path.dirname(entry)) {
+		try {
+			const stat = fs.lstatSync(entry);
+			if (entry === path.resolve(file) || stat.isSymbolicLink()) return true;
+		} catch (error) {
+			if (asRecord(error)?.code !== "ENOENT") return true;
+		}
+		if (path.dirname(entry) === entry) return true;
 	}
+	return false;
 }
 
 function usableCost(value: unknown): number | undefined {

@@ -214,6 +214,8 @@ An attributed `workflow` tool result supplies a stable `details.runId`. New run 
 
 The legacy exact path `<cwd>/.pi/workflows/runs/<run-id>.json` is also accepted. The collector reads only this small `pi-workflow-run-v2` head (bounded to 1 MiB), never the potentially large `.events.jsonl`. Its indexed `runId`, immutable `parentSessionId`, and canonical `parentSessionFile` must match the attributed parent record.
 
+The modern workflow home and legacy `cwd` are trusted path boundaries and may themselves resolve through symbolic links. Below each boundary, the expected runs path and head must resolve without symbolic links; the runs directory and head are also checked directly. The project key still hashes the lexical `cwd`. These path checks and the subsequent open are not atomic: concurrent replacement of directories can race them. `O_NOFOLLOW`, where available, protects the final open from a final-component symlink, but does not make the directory traversal race-free.
+
 `index.tokenUsage.cost` is the runtime's cumulative run total and is keyed once as `dynamic-workflow:<run-id>`. It already incorporates committed parallel calls, retries, resume history, and newly executed cache misses; journal cache hits add no new usage. Repeated launch/result records therefore do not add snapshots together. A foreground `details.tokenUsage.cost` is used only when the head is absent; an invalid or foreign head fails closed. A genuine unestimated zero remains countable, while `estimated: true` with zero cost is treated as unknown and omitted. Mixed estimated/exact runs may expose only the known partial monetary cost.
 
 ### Pi Taskflow
