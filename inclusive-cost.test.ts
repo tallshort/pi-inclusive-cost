@@ -1338,6 +1338,172 @@ test("dynamic workflow run heads provide cumulative cost with strict parent attr
 	assert.equal(summary.count, 4);
 });
 
+for (const legacy of [false, true]) {
+	test(`dynamic workflow ${legacy ? "legacy" : "modern"} run head accepts an ancestor alias`, (t) => {
+		const base = temporaryDirectory(t);
+		const real = path.join(base, "real");
+		fs.mkdirSync(real);
+		const alias = path.join(base, "alias");
+		fs.symlinkSync(real, alias);
+		const cwd = path.join(alias, "project");
+		fs.mkdirSync(cwd);
+		const rootFile = path.join(cwd, "root.jsonl");
+		writeSession(rootFile, { id: "root-id", cost: 1, cwd });
+		const workflowHome = legacy ? path.join(cwd, ".pi", "workflows") : path.join(alias, "workflows");
+		const runId = "alias-run";
+		writeDynamicWorkflowHead(workflowHome, cwd, runId, {
+			parentSessionId: "root-id",
+			parentSessionFile: rootFile,
+			tokenUsage: { cost: 0.4 },
+		}, legacy);
+		assert.deepEqual(collectDynamicWorkflows([{
+			sessionFile: rootFile, sessionId: "root-id", cwd, toolName: "workflow",
+			toolCallId: "call-alias", content: [], details: { runId, background: true },
+		}], workflowHome), { cost: 0.4, count: 1 });
+	});
+}
+
+for (const legacy of [false, true]) {
+	test(`dynamic workflow ${legacy ? "legacy" : "modern"} alias still rejects unsafe or invalid heads`, (t) => {
+		const base = temporaryDirectory(t);
+		const real = path.join(base, "real");
+		fs.mkdirSync(real);
+		const alias = path.join(base, "alias");
+		fs.symlinkSync(real, alias);
+		const cwd = path.join(alias, "project");
+		fs.mkdirSync(cwd);
+		const rootFile = path.join(cwd, "root.jsonl");
+		writeSession(rootFile, { id: "root-id", cost: 1, cwd });
+		const otherFile = path.join(cwd, "other.jsonl");
+		writeSession(otherFile, { id: "other-id", cost: 1, cwd });
+		const workflowHome = legacy ? path.join(cwd, ".pi", "workflows") : path.join(alias, "workflows");
+		const runId = "protected-run";
+		const head = writeDynamicWorkflowHead(workflowHome, cwd, runId, {
+			parentSessionId: "root-id", parentSessionFile: rootFile, tokenUsage: { cost: 0.4 },
+		}, legacy);
+		const original = fs.readFileSync(head, "utf8");
+		const result = {
+			sessionFile: rootFile, sessionId: "root-id", cwd, toolName: "workflow",
+			toolCallId: "call-protected", content: [],
+			details: { runId, background: false, tokenUsage: { cost: 50 } },
+		};
+		const rejected = () => assert.deepEqual(collectDynamicWorkflows([result], workflowHome), { cost: 0, count: 0 });
+		for (const target of [path.join(path.dirname(head), "target.json"), path.join(base, "outside.json")]) {
+			fs.writeFileSync(target, original);
+			fs.rmSync(head);
+			fs.symlinkSync(target, head);
+			rejected();
+			fs.rmSync(head);
+			fs.writeFileSync(head, original);
+		}
+		for (const patch of [{ runId: "other-run" }, { parentSessionId: "other-id" }, { parentSessionFile: otherFile }]) {
+			const data = JSON.parse(original);
+			Object.assign(data.index, patch);
+			fs.writeFileSync(head, JSON.stringify(data));
+			rejected();
+		}
+		fs.writeFileSync(head, "{broken");
+		rejected();
+		fs.writeFileSync(head, original);
+		const runsRoot = path.dirname(head);
+		const movedRoot = `${runsRoot}-target`;
+		fs.renameSync(runsRoot, movedRoot);
+		fs.symlinkSync(movedRoot, runsRoot);
+		rejected();
+	});
+}
+
+for (const legacy of [false, true]) {
+	test(`dynamic workflow ${legacy ? "legacy" : "modern"} rejects intermediate directory symlinks`, (t) => {
+		for (const depth of [1, 2]) {
+			for (const outside of [false, true]) {
+				const base = temporaryDirectory(t);
+				const cwd = path.join(base, "project");
+				fs.mkdirSync(cwd);
+				const rootFile = path.join(cwd, "root.jsonl");
+				writeSession(rootFile, { id: "root-id", cost: 1, cwd });
+				const workflowHome = legacy ? path.join(cwd, ".pi", "workflows") : path.join(base, "workflows");
+				const boundary = legacy ? cwd : workflowHome;
+				const runId = "intermediate-run";
+				const head = writeDynamicWorkflowHead(workflowHome, cwd, runId, {
+					parentSessionId: "root-id", parentSessionFile: rootFile, tokenUsage: { cost: 0.4 },
+				}, legacy);
+				const parts = path.relative(boundary, head).split(path.sep);
+				const linkedDirectory = path.join(boundary, ...parts.slice(0, depth));
+				const target = path.join(outside ? base : boundary, `target-${depth}`);
+				fs.renameSync(linkedDirectory, target);
+				fs.symlinkSync(target, linkedDirectory);
+				assert.deepEqual(collectDynamicWorkflows([{
+					sessionFile: rootFile, sessionId: "root-id", cwd, toolName: "workflow",
+					toolCallId: "call-intermediate", content: [],
+					details: { runId, background: false, tokenUsage: { cost: 50 } },
+				}], workflowHome), { cost: 0, count: 0 }, `depth ${depth}, outside ${outside}`);
+			}
+		}
+	});
+}
+
+for (const legacy of [false, true]) {
+	test(`dynamic workflow ${legacy ? "legacy" : "modern"} dangling internal symlink cannot use inline fallback`, (t) => {
+		const base = temporaryDirectory(t);
+		const cwd = path.join(base, "project");
+		fs.mkdirSync(cwd);
+		const rootFile = path.join(cwd, "root.jsonl");
+		writeSession(rootFile, { id: "root-id", cost: 1, cwd });
+		const workflowHome = legacy ? path.join(cwd, ".pi", "workflows") : path.join(base, "workflows");
+		const boundary = legacy ? cwd : workflowHome;
+		fs.mkdirSync(boundary, { recursive: true });
+		fs.symlinkSync(path.join(base, "missing"), path.join(boundary, legacy ? ".pi" : "projects"));
+		assert.deepEqual(collectDynamicWorkflows([{
+			sessionFile: rootFile, sessionId: "root-id", cwd, toolName: "workflow",
+			toolCallId: "call-dangling", content: [],
+			details: { runId: "dangling-run", background: false, tokenUsage: { cost: 50 } },
+		}], workflowHome), { cost: 0, count: 0 });
+	});
+}
+
+for (const legacy of [false, true]) {
+	test(`dynamic workflow ${legacy ? "legacy" : "modern"} accepts a symlink as its trusted boundary`, (t) => {
+		const base = temporaryDirectory(t);
+		const realCwd = path.join(base, "real-project");
+		fs.mkdirSync(realCwd);
+		const cwd = legacy ? path.join(base, "project-link") : realCwd;
+		if (legacy) fs.symlinkSync(realCwd, cwd);
+		const rootFile = path.join(cwd, "root.jsonl");
+		writeSession(rootFile, { id: "root-id", cost: 1, cwd });
+		const realHome = path.join(base, "real-workflows");
+		fs.mkdirSync(realHome);
+		const workflowHome = legacy ? realHome : path.join(base, "workflows-link");
+		if (!legacy) fs.symlinkSync(realHome, workflowHome);
+		const runId = "boundary-link-run";
+		writeDynamicWorkflowHead(legacy ? path.join(cwd, ".pi", "workflows") : workflowHome, cwd, runId, {
+			parentSessionId: "root-id", parentSessionFile: rootFile, tokenUsage: { cost: 0.4 },
+		}, legacy);
+		assert.deepEqual(collectDynamicWorkflows([{
+			sessionFile: rootFile, sessionId: "root-id", cwd, toolName: "workflow",
+			toolCallId: "call-boundary", content: [], details: { runId, background: true },
+		}], workflowHome), { cost: 0.4, count: 1 });
+	});
+}
+
+test("dynamic workflow invalid modern head cannot fall back to a valid legacy head", (t) => {
+	const cwd = temporaryDirectory(t);
+	const workflowHome = path.join(temporaryDirectory(t), "workflows");
+	const rootFile = path.join(cwd, "root.jsonl");
+	writeSession(rootFile, { id: "root-id", cost: 1, cwd });
+	const runId = "invalid-modern-run";
+	const index = { parentSessionId: "root-id", parentSessionFile: rootFile, tokenUsage: { cost: 0.4 } };
+	writeDynamicWorkflowHead(path.join(cwd, ".pi", "workflows"), cwd, runId, index, true);
+	const result = {
+		sessionFile: rootFile, sessionId: "root-id", cwd, toolName: "workflow",
+		toolCallId: "call-invalid-modern", content: [], details: { runId, background: false, tokenUsage: { cost: 50 } },
+	};
+	assert.deepEqual(collectDynamicWorkflows([result], workflowHome), { cost: 0.4, count: 1 });
+	const modernHead = writeDynamicWorkflowHead(workflowHome, cwd, runId, index);
+	fs.writeFileSync(modernHead, "{broken");
+	assert.deepEqual(collectDynamicWorkflows([result], workflowHome), { cost: 0, count: 0 });
+});
+
 test("/cost includes attributed dynamic workflow cumulative run cost", async (t) => {
 	const cwd = temporaryDirectory(t);
 	const rootFile = path.join(cwd, "root.jsonl");
@@ -1420,7 +1586,7 @@ test("Taskflow snapshot fallback excludes inherited and cached phases", async (t
 });
 
 function temporaryDirectory(t: { after: (callback: () => void) => void }): string {
-	const directory = fs.mkdtempSync(path.join(os.tmpdir(), "pi-inclusive-cost-"));
+	const directory = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "pi-inclusive-cost-"));
 	t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
 	return directory;
 }
