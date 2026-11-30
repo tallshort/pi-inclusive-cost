@@ -1,19 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-import { collectArchimedes } from "./collectors/archimedes.js";
-import { collectBacnh85 } from "./collectors/bacnh85.js";
-import { collectBetter } from "./collectors/better.js";
-import { collectDynamicWorkflows } from "./collectors/dynamic-workflows.js";
-import { collectFabric } from "./collectors/fabric.js";
-import { collectFerris } from "./collectors/ferris.js";
-import { collectHerdrSessions } from "./collectors/herdr-sessions.js";
-import { collectJ0k3r } from "./collectors/j0k3r.js";
-import { collectLite } from "./collectors/lite.js";
-import { collectOm } from "./collectors/om.js";
-import { collectMinimal } from "./collectors/minimal.js";
-import { collectPiSessions } from "./collectors/pi-sessions.js";
-import { collectTaskflow } from "./collectors/taskflow.js";
-
 const STATUS_KEY = "00-inclusiveCost";
 
 interface CostTotals {
@@ -26,16 +12,64 @@ interface CostTotals {
 	omUnknownCount: number;
 }
 
+function importCollectors() {
+	return Promise.all([
+		import("./collectors/archimedes.js"),
+		import("./collectors/bacnh85.js"),
+		import("./collectors/better.js"),
+		import("./collectors/dynamic-workflows.js"),
+		import("./collectors/fabric.js"),
+		import("./collectors/ferris.js"),
+		import("./collectors/herdr-sessions.js"),
+		import("./collectors/j0k3r.js"),
+		import("./collectors/lite.js"),
+		import("./collectors/minimal.js"),
+		import("./collectors/om.js"),
+		import("./collectors/pi-sessions.js"),
+		import("./collectors/taskflow.js"),
+	]);
+}
+
+type CollectorModules = Awaited<ReturnType<typeof importCollectors>>;
+let collectorsPromise: Promise<CollectorModules> | undefined;
+
+function loadCollectors(): Promise<CollectorModules> {
+	if (!collectorsPromise) {
+		collectorsPromise = importCollectors().catch((err) => {
+			collectorsPromise = undefined;
+			throw err;
+		});
+	}
+	return collectorsPromise;
+}
+
 export default function inclusiveCost(pi: ExtensionAPI): void {
-	pi.on("session_start", (_event, ctx) => updateStatus(ctx));
-	pi.on("turn_end", (_event, ctx) => updateStatus(ctx));
-	pi.on("agent_end", (_event, ctx) => updateStatus(ctx));
-	pi.on("session_shutdown", (_event, ctx) => ctx.ui.setStatus(STATUS_KEY, undefined));
+	let statusGeneration = 0;
+
+	const refreshStatus = async (ctx: ExtensionContext): Promise<void> => {
+		const generation = ++statusGeneration;
+		const totals = await computeTotals(ctx);
+		if (generation !== statusGeneration) return;
+		const delegatedCount = totals?.foldedCount ?? 0;
+		if (!totals || delegatedCount === 0 && totals.omUnknownCount === 0) {
+			ctx.ui.setStatus(STATUS_KEY, undefined);
+			return;
+		}
+		ctx.ui.setStatus(STATUS_KEY, ctx.ui.theme.fg("dim", `$${totals.inclusive.toFixed(2)} (incl${totals.omUnknownCount ? `, OM unknown: ${totals.omUnknownCount}` : ""})`));
+	};
+
+	pi.on("session_start", (_event, ctx) => refreshStatus(ctx));
+	pi.on("turn_end", (_event, ctx) => refreshStatus(ctx));
+	pi.on("agent_end", (_event, ctx) => refreshStatus(ctx));
+	pi.on("session_shutdown", (_event, ctx) => {
+		statusGeneration++;
+		ctx.ui.setStatus(STATUS_KEY, undefined);
+	});
 
 	pi.registerCommand("cost", {
 		description: "Show session cost including delegated runs",
 		handler: async (_args, ctx) => {
-			const totals = computeTotals(ctx);
+			const totals = await computeTotals(ctx);
 			if (!totals) {
 				ctx.ui.notify("No session file for this chat yet.", "warning");
 				return;
@@ -53,17 +87,7 @@ export default function inclusiveCost(pi: ExtensionAPI): void {
 	});
 }
 
-function updateStatus(ctx: ExtensionContext): void {
-	const totals = computeTotals(ctx);
-	const delegatedCount = totals?.foldedCount ?? 0;
-	if (!totals || delegatedCount === 0 && totals.omUnknownCount === 0) {
-		ctx.ui.setStatus(STATUS_KEY, undefined);
-		return;
-	}
-	ctx.ui.setStatus(STATUS_KEY, ctx.ui.theme.fg("dim", `$${totals.inclusive.toFixed(2)} (incl${totals.omUnknownCount ? `, OM unknown: ${totals.omUnknownCount}` : ""})`));
-}
-
-function computeTotals(ctx: ExtensionContext): CostTotals | null {
+async function computeTotals(ctx: ExtensionContext): Promise<CostTotals | null> {
 	let rootFile: string | undefined;
 	try {
 		rootFile = ctx.sessionManager.getSessionFile();
@@ -71,6 +95,22 @@ function computeTotals(ctx: ExtensionContext): CostTotals | null {
 		return null;
 	}
 	if (!rootFile) return null;
+
+	const [
+		{ collectArchimedes },
+		{ collectBacnh85 },
+		{ collectBetter },
+		{ collectDynamicWorkflows },
+		{ collectFabric },
+		{ collectFerris },
+		{ collectHerdrSessions },
+		{ collectJ0k3r },
+		{ collectLite },
+		{ collectMinimal },
+		{ collectOm },
+		{ collectPiSessions },
+		{ collectTaskflow },
+	] = await loadCollectors();
 
 	const sessions = collectPiSessions(rootFile);
 	const archimedes = collectArchimedes(sessions.toolResults);

@@ -9,6 +9,8 @@ import { collectBetter } from "./collectors/better.js";
 import { collectDynamicWorkflows } from "./collectors/dynamic-workflows.js";
 import inclusiveCost from "./inclusive-cost.js";
 
+type EventHandler = (event: unknown, ctx: unknown) => Promise<void> | void;
+
 test("/cost includes @gotgenes task sessions stored as tasks/*.jsonl", async (t) => {
 	const sessionDir = temporaryDirectory(t);
 	const rootFile = path.join(sessionDir, "root.jsonl");
@@ -77,12 +79,12 @@ test("OM unknown-only usage is visible in /cost and status", async (t) => {
 		customEntry("om.worker-usage", { id: "missing", stage: "dropper", model: "model" }),
 	] });
 	assert.match(await invokeCost(rootFile), /Observational memory workers: \$0\.00 \(0 priced, 1 unknown\)/);
-	let onStart: ((event: unknown, ctx: unknown) => void) | undefined;
+	let onStart: EventHandler | undefined;
 	inclusiveCost({ on: (name: string, handler: typeof onStart) => { if (name === "session_start") onStart = handler; },
 		registerCommand: () => {} } as never);
 	let status: string | undefined;
 	assert.ok(onStart);
-	onStart({}, { sessionManager: { getSessionFile: () => rootFile }, ui: {
+	await onStart({}, { sessionManager: { getSessionFile: () => rootFile }, ui: {
 		setStatus: (_key: string, text: string | undefined) => { status = text; },
 		theme: { fg: (_color: string, text: string) => text },
 	} });
@@ -1109,7 +1111,7 @@ test("nested session.jsonl files must have a Pi session header", async (t) => {
 	assertCostSummary(notification, 1.00, 0);
 });
 
-test("inclusive status sorts first and renders dim", (t) => {
+test("inclusive status sorts first and renders dim", async (t) => {
 	const sessionDir = temporaryDirectory(t);
 	const rootFile = path.join(sessionDir, "root.jsonl");
 	writeSession(rootFile, { id: "root-id", cost: 1.25, cwd: sessionDir });
@@ -1120,7 +1122,7 @@ test("inclusive status sorts first and renders dim", (t) => {
 		cwd: sessionDir,
 	});
 
-	let sessionStart: ((event: unknown, ctx: unknown) => void) | undefined;
+	let sessionStart: EventHandler | undefined;
 	inclusiveCost({
 		on: (event: string, handler: typeof sessionStart) => {
 			if (event === "session_start") sessionStart = handler;
@@ -1130,7 +1132,7 @@ test("inclusive status sorts first and renders dim", (t) => {
 	assert.ok(sessionStart);
 
 	let status: { key: string; text: string | undefined } | undefined;
-	sessionStart({}, {
+	await sessionStart({}, {
 		sessionManager: { getSessionFile: () => rootFile },
 		ui: {
 			theme: { fg: (color: string, text: string) => `<${color}>${text}</${color}>` },
@@ -1141,6 +1143,73 @@ test("inclusive status sorts first and renders dim", (t) => {
 		key: "00-inclusiveCost",
 		text: "<dim>$2.00 (incl)</dim>",
 	});
+});
+
+test("session_shutdown prevents an in-flight status refresh from restoring status", async (t) => {
+	const sessionDir = temporaryDirectory(t);
+	const rootFile = path.join(sessionDir, "root.jsonl");
+	writeSession(rootFile, { id: "root-id", cost: 1.25, cwd: sessionDir });
+	writeSession(path.join(sessionDir, "root", "tasks", "child.jsonl"), {
+		id: "child-id",
+		parentSession: "root-id",
+		cost: 0.75,
+		cwd: sessionDir,
+	});
+
+	const handlers = new Map<string, EventHandler>();
+	inclusiveCost({
+		on: (event: string, handler: EventHandler) => { handlers.set(event, handler); },
+		registerCommand: () => {},
+	} as never);
+	const sessionStart = handlers.get("session_start");
+	const sessionShutdown = handlers.get("session_shutdown");
+	assert.ok(sessionStart);
+	assert.ok(sessionShutdown);
+
+	const updates: Array<string | undefined> = [];
+	const ctx = {
+		sessionManager: { getSessionFile: () => rootFile },
+		ui: {
+			theme: { fg: (_color: string, text: string) => text },
+			setStatus: (_key: string, text: string | undefined) => { updates.push(text); },
+		},
+	};
+	const pendingRefresh = sessionStart({}, ctx);
+	sessionShutdown({}, ctx);
+	await pendingRefresh;
+	assert.deepEqual(updates, [undefined]);
+});
+
+test("missing or throwing session file clears status and notifies in /cost", async () => {
+	let sessionStart: EventHandler | undefined;
+	let costCommand: ((args: string, ctx: unknown) => Promise<void>) | undefined;
+	inclusiveCost({
+		on: (event: string, handler: EventHandler) => {
+			if (event === "session_start") sessionStart = handler;
+		},
+		registerCommand: (name: string, command: { handler: typeof costCommand }) => {
+			if (name === "cost") costCommand = command.handler;
+		},
+	} as never);
+	assert.ok(sessionStart);
+	assert.ok(costCommand);
+
+	for (const getSessionFile of [() => undefined, () => { throw new Error("unavailable"); }]) {
+		let status: string | undefined = "stale";
+		let notified: { message: string; level: string } | undefined;
+		const ctx = {
+			sessionManager: { getSessionFile },
+			ui: {
+				theme: { fg: (_color: string, text: string) => text },
+				setStatus: (_key: string, text: string | undefined) => { status = text; },
+				notify: (message: string, level: string) => { notified = { message, level }; },
+			},
+		};
+		await sessionStart({}, ctx);
+		assert.equal(status, undefined);
+		await costCommand("", ctx);
+		assert.deepEqual(notified, { message: "No session file for this chat yet.", level: "warning" });
+	}
 });
 
 test("Fabric run results are attributed by run ID and repeated cumulative results use the greatest cost", async (t) => {
