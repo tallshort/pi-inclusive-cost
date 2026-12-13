@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
 - Run startup status collection in the background, skip collection for unpersisted sessions, and use asynchronous I/O for standard Pi session discovery and reads.
 - Lazily load collector modules on first cost calculation instead of during extension startup, reducing extension load time while preventing stale async status updates after shutdown.
