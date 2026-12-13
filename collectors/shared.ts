@@ -25,13 +25,7 @@ export interface CollectorSummary {
 	count: number;
 }
 
-export function readJsonLines(filePath: string): unknown[] {
-	let text: string;
-	try {
-		text = fs.readFileSync(filePath, "utf8");
-	} catch {
-		return [];
-	}
+export function parseJsonLines(text: string): unknown[] {
 	const entries: unknown[] = [];
 	for (const line of text.split(/\r?\n/)) {
 		if (!line.trim()) continue;
@@ -42,6 +36,16 @@ export function readJsonLines(filePath: string): unknown[] {
 		}
 	}
 	return entries;
+}
+
+export function readJsonLines(filePath: string): unknown[] {
+	let text: string;
+	try {
+		text = fs.readFileSync(filePath, "utf8");
+	} catch {
+		return [];
+	}
+	return parseJsonLines(text);
 }
 
 export function readJsonFile(filePath: string): unknown {

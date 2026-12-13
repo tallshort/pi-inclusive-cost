@@ -1,5 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { stat } from "node:fs/promises";
+import fs from "node:fs";
 
 const STATUS_KEY = "00-inclusiveCost";
 
@@ -63,7 +63,12 @@ export default function inclusiveCost(pi: ExtensionAPI): void {
 		ctx.ui.setStatus(STATUS_KEY, undefined);
 		const generation = statusGeneration + 1;
 		void refreshStatus(ctx).catch(() => {
-			if (generation === statusGeneration) ctx.ui.notify("Could not refresh inclusive cost.", "warning");
+			if (generation !== statusGeneration) return;
+			try {
+				ctx.ui.notify("Could not refresh inclusive cost.", "warning");
+			} catch {
+				// Ignore stale UI contexts when the host disposes without session_shutdown.
+			}
 		});
 	});
 	pi.on("turn_end", (_event, ctx) => refreshStatus(ctx));
@@ -103,7 +108,7 @@ async function computeTotals(ctx: ExtensionContext): Promise<CostTotals | null> 
 	}
 	if (!rootFile) return null;
 	try {
-		if (!(await stat(rootFile)).isFile()) return null;
+		if (!(await fs.promises.stat(rootFile)).isFile()) return null;
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
 		throw error;

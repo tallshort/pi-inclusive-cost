@@ -84,7 +84,7 @@ test("OM unknown-only usage is visible in /cost and status", async (t) => {
 		registerCommand: () => {} } as never);
 	let status: string | undefined;
 	assert.ok(onStart);
-	await onStart({}, { sessionManager: { getSessionFile: () => rootFile }, ui: {
+	onStart({}, { sessionManager: { getSessionFile: () => rootFile }, ui: {
 		setStatus: (_key: string, text: string | undefined) => { status = text; },
 		theme: { fg: (_color: string, text: string) => text },
 	} });
@@ -1084,7 +1084,18 @@ test("session discovery follows nested and flat parent links to a fixed point", 
 	const rootFile = path.join(sessionDir, "root.jsonl");
 	const nestedFile = path.join(sessionDir, "root", "worker", "session.jsonl");
 	const flatGrandchild = path.join(path.dirname(nestedFile), "consult.jsonl");
+	const flatChild = path.join(sessionDir, "z-flat-child.jsonl");
+	const flatChild2 = path.join(sessionDir, "z-flat-grandchild.jsonl");
 	writeSession(rootFile, { id: "root-id", cost: 1, cwd: sessionDir });
+	for (let i = 0; i < 16; i++) {
+		writeSession(path.join(sessionDir, `unrelated-${String(i).padStart(2, "0")}.jsonl`), {
+			id: `unrelated-${i}`,
+			cost: 99,
+			cwd: sessionDir,
+		});
+	}
+	writeSession(flatChild, { id: "flat-child-id", parentSession: rootFile, cost: 0.1, cwd: sessionDir });
+	writeSession(flatChild2, { id: "flat-grandchild-id", parentSession: flatChild, cost: 0.15, cwd: sessionDir });
 	writeSession(nestedFile, { id: "nested-id", cost: 0.5, cwd: sessionDir });
 	writeSession(flatGrandchild, {
 		id: "flat-id",
@@ -1094,7 +1105,7 @@ test("session discovery follows nested and flat parent links to a fixed point", 
 	});
 
 	const notification = await invokeCost(rootFile);
-	assertCostSummary(notification, 1.75, 2);
+	assertCostSummary(notification, 2.0, 4);
 });
 
 test("nested session.jsonl files must have a Pi session header", async (t) => {
@@ -1214,6 +1225,64 @@ test("background startup errors are reported without rejecting startup", async (
 	await waitFor(() => warnings === 1);
 });
 
+test("stale startup errors are suppressed after shutdown and throwing notify does not reject", async (t) => {
+	const root = temporaryDirectory(t);
+	const rootFile = path.join(root, "root.jsonl");
+	writeSession(rootFile, { id: "root", cwd: root, cost: 1, extra: [omEntry("worker", 0.5)] });
+
+	const stat = fs.promises.stat.bind(fs.promises);
+	let release!: () => void;
+	const blocked = new Promise<void>(resolve => { release = resolve; });
+	t.after(release);
+	let entered = false;
+	let finished = false;
+	t.mock.method(fs.promises, "stat", async (...args: Parameters<typeof fs.promises.stat>) => {
+		if (args[0] === rootFile) {
+			entered = true;
+			await blocked;
+			finished = true;
+			throw new Error("stat failed");
+		}
+		return stat(...args);
+	});
+
+	const handlers = new Map<string, EventHandler>();
+	inclusiveCost({ on: (name: string, handler: EventHandler) => handlers.set(name, handler), registerCommand() {} } as never);
+	let warnings = 0;
+	const ctx = { sessionManager: { getSessionFile: () => rootFile }, ui: {
+		setStatus() {},
+		theme: { fg: (_color: string, text: string) => text },
+		notify: () => { warnings++; },
+	} };
+
+	handlers.get("session_start")!({}, ctx);
+	await waitFor(() => entered);
+	handlers.get("session_shutdown")!({}, ctx);
+	release();
+	await waitFor(() => finished);
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(warnings, 0);
+
+	const throwingHandlers = new Map<string, EventHandler>();
+	inclusiveCost({ on: (name: string, handler: EventHandler) => throwingHandlers.set(name, handler), registerCommand() {} } as never);
+	let notifyAttempted = false;
+	let unhandled = false;
+	const onUnhandled = () => { unhandled = true; };
+	process.once("unhandledRejection", onUnhandled);
+	try {
+		throwingHandlers.get("session_start")!({}, { sessionManager: { getSessionFile: () => rootFile }, ui: {
+			setStatus() {},
+			theme: { fg: () => { throw new Error("theme failed"); } },
+			notify: () => { notifyAttempted = true; throw new Error("stale ui"); },
+		} });
+		await waitFor(() => notifyAttempted);
+		await new Promise(resolve => setImmediate(resolve));
+		assert.equal(unhandled, false);
+	} finally {
+		process.removeListener("unhandledRejection", onUnhandled);
+	}
+});
+
 async function waitFor(predicate: () => boolean): Promise<void> {
 	const deadline = Date.now() + 5_000;
 	while (!predicate()) {
@@ -1243,7 +1312,7 @@ test("inclusive status sorts first and renders dim", async (t) => {
 	assert.ok(sessionStart);
 
 	let status: { key: string; text: string | undefined } | undefined;
-	await sessionStart({}, {
+	sessionStart({}, {
 		sessionManager: { getSessionFile: () => rootFile },
 		ui: {
 			theme: { fg: (color: string, text: string) => `<${color}>${text}</${color}>` },
@@ -1273,9 +1342,7 @@ test("session_shutdown prevents an in-flight status refresh from restoring statu
 		on: (event: string, handler: EventHandler) => { handlers.set(event, handler); },
 		registerCommand: () => {},
 	} as never);
-	const sessionStart = handlers.get("session_start");
 	const sessionShutdown = handlers.get("session_shutdown");
-	assert.ok(sessionStart);
 	assert.ok(sessionShutdown);
 
 	const updates: Array<string | undefined> = [];
@@ -1317,7 +1384,7 @@ test("missing or throwing session file clears status and notifies in /cost", asy
 				notify: (message: string, level: string) => { notified = { message, level }; },
 			},
 		};
-		await sessionStart({}, ctx);
+		sessionStart({}, ctx);
 		assert.equal(status, undefined);
 		await costCommand("", ctx);
 		assert.deepEqual(notified, { message: "No session file for this chat yet.", level: "warning" });

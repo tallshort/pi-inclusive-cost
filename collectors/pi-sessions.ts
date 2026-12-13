@@ -3,6 +3,7 @@ import path from "node:path";
 
 import {
 	asRecord,
+	parseJsonLines,
 	sessionEntryIds,
 	sumAssistantCost,
 	type AttributedCustomMessage,
@@ -30,6 +31,7 @@ export async function collectPiSessions(rootFile: string): Promise<PiSessionColl
 	const sessionContributions = new Map<string, number>();
 	const headers = new Map<string, SessionHeader>();
 	const parentFiles = new Set<string>();
+	const entriesByFile = new Map<string, unknown[]>();
 	const entryIdsByFile = new Map<string, Set<string>>();
 	const toolResults: AttributedToolResult[] = [];
 	const customMessages: AttributedCustomMessage[] = [];
@@ -41,10 +43,14 @@ export async function collectPiSessions(rootFile: string): Promise<PiSessionColl
 		headers.set(file, header);
 		if (header.parentSession && sessionFiles.has(header.parentSession)) parentFiles.add(header.parentSession);
 	}
-	for (const file of parentFiles) entryIdsByFile.set(file, sessionEntryIds(await readJsonLines(file)));
+	for (const file of parentFiles) {
+		const entries = await readJsonLines(file);
+		entriesByFile.set(file, entries);
+		entryIdsByFile.set(file, sessionEntryIds(entries));
+	}
 
 	for (const file of sessionFiles) {
-		const entries = await readJsonLines(file);
+		const entries = entriesByFile.get(file) ?? await readJsonLines(file);
 		const header = headers.get(file) ?? sessionHeaderFromEntries(entries);
 		const inheritedIds = header?.parentSession ? entryIdsByFile.get(header.parentSession) : undefined;
 		sessionContributions.set(`pi-session:${file}`, sumAssistantCost(entries, inheritedIds));
@@ -71,6 +77,7 @@ export async function collectPiSessions(rootFile: string): Promise<PiSessionColl
 async function discoverSessionTree(rootFile: string): Promise<Set<string>> {
 	const visited = new Set<string>([rootFile]);
 	const queue: string[] = [rootFile];
+	const childrenByDir = new Map<string, Map<string, string[]>>();
 	while (queue.length > 0) {
 		const current = queue.shift();
 		if (!current) continue;
@@ -83,14 +90,37 @@ async function discoverSessionTree(rootFile: string): Promise<Set<string>> {
 			queue.push(descendant);
 		}
 
-		for (const file of await listTopLevelSessionFiles(path.dirname(current))) {
+		const dir = path.dirname(current);
+		let byParent = childrenByDir.get(dir);
+		if (!byParent) {
+			byParent = await indexChildrenByParent(dir);
+			childrenByDir.set(dir, byParent);
+		}
+		for (const file of byParent.get(current) ?? []) {
 			if (visited.has(file)) continue;
-			if (await readParentSession(file) !== current) continue;
 			visited.add(file);
 			queue.push(file);
 		}
 	}
 	return visited;
+}
+
+async function indexChildrenByParent(dir: string): Promise<Map<string, string[]>> {
+	const files = await listTopLevelSessionFiles(dir);
+	const byParent = new Map<string, string[]>();
+	const batchSize = 16;
+	for (let i = 0; i < files.length; i += batchSize) {
+		const batch = files.slice(i, i + batchSize);
+		const parents = await Promise.all(batch.map((file) => readParentSession(file)));
+		for (let j = 0; j < batch.length; j++) {
+			const parent = parents[j];
+			if (!parent) continue;
+			const list = byParent.get(parent);
+			if (list) list.push(batch[j]!);
+			else byParent.set(parent, [batch[j]!]);
+		}
+	}
+	return byParent;
 }
 
 function collectAttributedRecords(
@@ -172,22 +202,11 @@ async function readFirstJsonLine(filePath: string): Promise<unknown> {
 }
 
 async function readJsonLines(filePath: string): Promise<unknown[]> {
-	let text: string;
 	try {
-		text = await fs.promises.readFile(filePath, "utf8");
+		return parseJsonLines(await fs.promises.readFile(filePath, "utf8"));
 	} catch {
 		return [];
 	}
-	const entries: unknown[] = [];
-	for (const line of text.split(/\r?\n/)) {
-		if (!line.trim()) continue;
-		try {
-			entries.push(JSON.parse(line));
-		} catch {
-			// Ignore incomplete or unrelated lines; persisted records are append-only.
-		}
-	}
-	return entries;
 }
 
 function sessionHeaderFromEntries(entries: unknown[]): SessionHeader | null {
@@ -213,7 +232,7 @@ async function findNestedSessionFiles(rootDir: string): Promise<string[]> {
 }
 
 async function isPiSessionFile(filePath: string): Promise<boolean> {
-	return sessionHeaderFromEntries(await readJsonLines(filePath)) !== null;
+	return sessionHeaderFromValue(await readFirstJsonLine(filePath)) !== null;
 }
 
 async function findFiles(
