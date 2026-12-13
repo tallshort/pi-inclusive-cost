@@ -3,7 +3,6 @@ import path from "node:path";
 
 import {
 	asRecord,
-	readJsonLines,
 	sessionEntryIds,
 	sumAssistantCost,
 	type AttributedCustomMessage,
@@ -26,8 +25,8 @@ export interface PiSessionCollection {
 	sessionFiles: ReadonlySet<string>;
 }
 
-export function collectPiSessions(rootFile: string): PiSessionCollection {
-	const sessionFiles = discoverSessionTree(rootFile);
+export async function collectPiSessions(rootFile: string): Promise<PiSessionCollection> {
+	const sessionFiles = await discoverSessionTree(rootFile);
 	const sessionContributions = new Map<string, number>();
 	const headers = new Map<string, SessionHeader>();
 	const parentFiles = new Set<string>();
@@ -37,15 +36,15 @@ export function collectPiSessions(rootFile: string): PiSessionCollection {
 	const customEntries: unknown[] = [];
 
 	for (const file of sessionFiles) {
-		const header = sessionHeaderFromValue(readFirstJsonLine(file));
+		const header = sessionHeaderFromValue(await readFirstJsonLine(file));
 		if (!header) continue;
 		headers.set(file, header);
 		if (header.parentSession && sessionFiles.has(header.parentSession)) parentFiles.add(header.parentSession);
 	}
-	for (const file of parentFiles) entryIdsByFile.set(file, sessionEntryIds(readJsonLines(file)));
+	for (const file of parentFiles) entryIdsByFile.set(file, sessionEntryIds(await readJsonLines(file)));
 
 	for (const file of sessionFiles) {
-		const entries = readJsonLines(file);
+		const entries = await readJsonLines(file);
 		const header = headers.get(file) ?? sessionHeaderFromEntries(entries);
 		const inheritedIds = header?.parentSession ? entryIdsByFile.get(header.parentSession) : undefined;
 		sessionContributions.set(`pi-session:${file}`, sumAssistantCost(entries, inheritedIds));
@@ -69,7 +68,7 @@ export function collectPiSessions(rootFile: string): PiSessionCollection {
 	};
 }
 
-function discoverSessionTree(rootFile: string): Set<string> {
+async function discoverSessionTree(rootFile: string): Promise<Set<string>> {
 	const visited = new Set<string>([rootFile]);
 	const queue: string[] = [rootFile];
 	while (queue.length > 0) {
@@ -78,15 +77,15 @@ function discoverSessionTree(rootFile: string): Set<string> {
 
 		const stem = path.basename(current, ".jsonl");
 		const nestedRoot = path.join(path.dirname(current), stem);
-		for (const descendant of findNestedSessionFiles(nestedRoot)) {
+		for (const descendant of await findNestedSessionFiles(nestedRoot)) {
 			if (visited.has(descendant)) continue;
 			visited.add(descendant);
 			queue.push(descendant);
 		}
 
-		for (const file of listTopLevelSessionFiles(path.dirname(current))) {
+		for (const file of await listTopLevelSessionFiles(path.dirname(current))) {
 			if (visited.has(file)) continue;
-			if (readParentSession(file) !== current) continue;
+			if (await readParentSession(file) !== current) continue;
 			visited.add(file);
 			queue.push(file);
 		}
@@ -135,9 +134,10 @@ function collectAttributedRecords(
 	}
 }
 
-function listTopLevelSessionFiles(dir: string): string[] {
+async function listTopLevelSessionFiles(dir: string): Promise<string[]> {
 	try {
-		return fs.readdirSync(dir, { withFileTypes: true })
+		const entries = await fs.promises.readdir(dir, { withFileTypes: true });
+		return entries
 			.filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl"))
 			.map((entry) => path.join(dir, entry.name));
 	} catch {
@@ -145,30 +145,49 @@ function listTopLevelSessionFiles(dir: string): string[] {
 	}
 }
 
-function readParentSession(filePath: string): string | null {
-	const first = asRecord(readFirstJsonLine(filePath));
+async function readParentSession(filePath: string): Promise<string | null> {
+	const first = asRecord(await readFirstJsonLine(filePath));
 	return first?.type === "session" && typeof first.parentSession === "string"
 		? first.parentSession
 		: null;
 }
 
-function readFirstJsonLine(filePath: string): unknown {
-	let fd: number;
+async function readFirstJsonLine(filePath: string): Promise<unknown> {
+	let handle: fs.promises.FileHandle;
 	try {
-		fd = fs.openSync(filePath, "r");
+		handle = await fs.promises.open(filePath, "r");
 	} catch {
 		return null;
 	}
 	try {
 		const buffer = Buffer.alloc(8_192);
-		const bytesRead = fs.readSync(fd, buffer, 0, buffer.length, 0);
+		const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
 		const firstLine = buffer.toString("utf8", 0, bytesRead).split(/\r?\n/, 1)[0];
 		return firstLine ? JSON.parse(firstLine) : null;
 	} catch {
 		return null;
 	} finally {
-		fs.closeSync(fd);
+		await handle.close().catch(() => {});
 	}
+}
+
+async function readJsonLines(filePath: string): Promise<unknown[]> {
+	let text: string;
+	try {
+		text = await fs.promises.readFile(filePath, "utf8");
+	} catch {
+		return [];
+	}
+	const entries: unknown[] = [];
+	for (const line of text.split(/\r?\n/)) {
+		if (!line.trim()) continue;
+		try {
+			entries.push(JSON.parse(line));
+		} catch {
+			// Ignore incomplete or unrelated lines; persisted records are append-only.
+		}
+	}
+	return entries;
 }
 
 function sessionHeaderFromEntries(entries: unknown[]): SessionHeader | null {
@@ -185,23 +204,22 @@ function sessionHeaderFromValue(value: unknown): SessionHeader | null {
 	};
 }
 
-function findNestedSessionFiles(rootDir: string): string[] {
-	return findFiles(rootDir, (entry, parentDir) => {
+async function findNestedSessionFiles(rootDir: string): Promise<string[]> {
+	return findFiles(rootDir, async (entry, parentDir) => {
 		const isNestedSession = entry.name === "session.jsonl";
 		const isTaskSession = path.basename(parentDir) === "tasks" && entry.name.endsWith(".jsonl");
-		return (isNestedSession || isTaskSession) && isPiSessionFile(path.join(parentDir, entry.name));
+		return (isNestedSession || isTaskSession) && await isPiSessionFile(path.join(parentDir, entry.name));
 	});
 }
 
-function isPiSessionFile(filePath: string): boolean {
-	return sessionHeaderFromEntries(readJsonLines(filePath)) !== null;
+async function isPiSessionFile(filePath: string): Promise<boolean> {
+	return sessionHeaderFromEntries(await readJsonLines(filePath)) !== null;
 }
 
-function findFiles(
+async function findFiles(
 	rootDir: string,
-	matches: (entry: fs.Dirent, parentDir: string) => boolean,
-): string[] {
-	if (!fs.existsSync(rootDir)) return [];
+	matches: (entry: fs.Dirent, parentDir: string) => boolean | Promise<boolean>,
+): Promise<string[]> {
 	const found: string[] = [];
 	const stack = [rootDir];
 	while (stack.length > 0) {
@@ -209,14 +227,14 @@ function findFiles(
 		if (!current) continue;
 		let entries: fs.Dirent[];
 		try {
-			entries = fs.readdirSync(current, { withFileTypes: true });
+			entries = await fs.promises.readdir(current, { withFileTypes: true });
 		} catch {
 			continue;
 		}
 		for (const entry of entries) {
 			const fullPath = path.join(current, entry.name);
 			if (entry.isDirectory()) stack.push(fullPath);
-			else if (entry.isFile() && matches(entry, current)) found.push(fullPath);
+			else if (entry.isFile() && await matches(entry, current)) found.push(fullPath);
 		}
 	}
 	return found;

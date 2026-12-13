@@ -254,6 +254,8 @@ Any future collector must start from references persisted in the current parent 
 
 Collection runs on `session_start`, `turn_end`, `agent_end`, and `/cost`. The statusline shows the inclusive total when an attributed delegated contribution or unknown OM usage exists. `/cost` lists direct cost, included subagent and delegated cost, optional observational memory worker cost, and finally the inclusive total. OM `priced` and `unknown` counts are separate. The total excludes unknown costs and work that cannot be attributed.
 
+Startup status collection runs in the background so Pi can finish displaying its loaded resources. A session whose file does not yet exist skips collection before loading collectors or scanning history. Standard Pi session discovery and reads use asynchronous I/O; the remaining collectors retain their existing synchronous reads. Session changes and shutdown invalidate older status results. Background startup failures produce a warning rather than rejecting Pi's startup.
+
 ## Known limitations
 
 - Unpersisted/headless children without a stable parent link are not counted.

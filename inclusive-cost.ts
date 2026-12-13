@@ -1,4 +1,5 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { stat } from "node:fs/promises";
 
 const STATUS_KEY = "00-inclusiveCost";
 
@@ -58,7 +59,13 @@ export default function inclusiveCost(pi: ExtensionAPI): void {
 		ctx.ui.setStatus(STATUS_KEY, ctx.ui.theme.fg("dim", `$${totals.inclusive.toFixed(2)} (incl${totals.omUnknownCount ? `, OM unknown: ${totals.omUnknownCount}` : ""})`));
 	};
 
-	pi.on("session_start", (_event, ctx) => refreshStatus(ctx));
+	pi.on("session_start", (_event, ctx) => {
+		ctx.ui.setStatus(STATUS_KEY, undefined);
+		const generation = statusGeneration + 1;
+		void refreshStatus(ctx).catch(() => {
+			if (generation === statusGeneration) ctx.ui.notify("Could not refresh inclusive cost.", "warning");
+		});
+	});
 	pi.on("turn_end", (_event, ctx) => refreshStatus(ctx));
 	pi.on("agent_end", (_event, ctx) => refreshStatus(ctx));
 	pi.on("session_shutdown", (_event, ctx) => {
@@ -95,6 +102,12 @@ async function computeTotals(ctx: ExtensionContext): Promise<CostTotals | null> 
 		return null;
 	}
 	if (!rootFile) return null;
+	try {
+		if (!(await stat(rootFile)).isFile()) return null;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+		throw error;
+	}
 
 	const [
 		{ collectArchimedes },
@@ -112,7 +125,7 @@ async function computeTotals(ctx: ExtensionContext): Promise<CostTotals | null> 
 		{ collectTaskflow },
 	] = await loadCollectors();
 
-	const sessions = collectPiSessions(rootFile);
+	const sessions = await collectPiSessions(rootFile);
 	const archimedes = collectArchimedes(sessions.toolResults);
 	const bacnh85 = collectBacnh85(sessions.toolResults, sessions.customMessages);
 	const better = collectBetter(sessions.toolResults, undefined, sessions.customEntries);

@@ -88,6 +88,7 @@ test("OM unknown-only usage is visible in /cost and status", async (t) => {
 		setStatus: (_key: string, text: string | undefined) => { status = text; },
 		theme: { fg: (_color: string, text: string) => text },
 	} });
+	await waitFor(() => status === "$1.00 (incl, OM unknown: 1)");
 	assert.equal(status, "$1.00 (incl, OM unknown: 1)");
 });
 
@@ -1111,6 +1112,116 @@ test("nested session.jsonl files must have a Pi session header", async (t) => {
 	assertCostSummary(notification, 1.00, 0);
 });
 
+test("startup returns while session discovery waits for asynchronous I/O", async (t) => {
+	const dir = temporaryDirectory(t);
+	const rootFile = path.join(dir, "root.jsonl");
+	writeSession(rootFile, { id: "root", cost: 1, cwd: dir });
+	writeSession(path.join(dir, "root", "tasks", "child.jsonl"), { id: "child", cost: 2, cwd: dir });
+	const handlers = new Map<string, EventHandler>();
+	inclusiveCost({ on: (name: string, handler: EventHandler) => handlers.set(name, handler), registerCommand() {} } as never);
+	const readdir = fs.promises.readdir.bind(fs.promises);
+	let release!: () => void;
+	const blocked = new Promise<void>(resolve => { release = resolve; });
+	t.after(release);
+	let entered = false;
+	t.mock.method(fs.promises, "readdir", async (...args: Parameters<typeof fs.promises.readdir>) => {
+		if (args[0] === dir) { entered = true; await blocked; }
+		return readdir(...args);
+	});
+	let status: string | undefined;
+	const ctx = { sessionManager: { getSessionFile: () => rootFile }, ui: {
+		setStatus: (_key: string, text: string | undefined) => { status = text; },
+		theme: { fg: (_color: string, text: string) => text },
+	} };
+	assert.equal(handlers.get("session_start")!({}, ctx), undefined);
+	await waitFor(() => entered);
+	assert.equal(status, undefined);
+	release();
+	await waitFor(() => status === "$3.00 (incl)");
+});
+
+test("unpersisted sessions skip history scanning and remain collectible after the first turn", async (t) => {
+	const dir = temporaryDirectory(t);
+	const rootFile = path.join(dir, "root.jsonl");
+	const handlers = new Map<string, EventHandler>();
+	inclusiveCost({ on: (name: string, handler: EventHandler) => handlers.set(name, handler), registerCommand() {} } as never);
+	let scans = 0;
+	const readdir = fs.promises.readdir.bind(fs.promises);
+	t.mock.method(fs.promises, "readdir", async (...args: Parameters<typeof fs.promises.readdir>) => { scans++; return readdir(...args); });
+	let status: string | undefined;
+	const ctx = { sessionManager: { getSessionFile: () => rootFile }, ui: {
+		setStatus: (_key: string, text: string | undefined) => { status = text; },
+		theme: { fg: (_color: string, text: string) => text },
+	} };
+	assert.equal(handlers.get("session_start")!({}, ctx), undefined);
+	await handlers.get("turn_end")!({}, ctx);
+	assert.equal(scans, 0);
+	writeSession(rootFile, { id: "root", cost: 1, cwd: dir, extra: [omEntry("worker", 0.5)] });
+	await handlers.get("turn_end")!({}, ctx);
+	assert.equal(status, "$1.50 (incl)");
+});
+
+test("resuming another session discards a blocked startup result", async (t) => {
+	const dir = temporaryDirectory(t);
+	const oldFile = path.join(dir, "old.jsonl");
+	const newFile = path.join(dir, "new.jsonl");
+	writeSession(oldFile, { id: "old", cost: 1, cwd: dir, extra: [omEntry("old-worker", 0.5)] });
+	writeSession(newFile, { id: "new", cost: 2, cwd: dir, extra: [omEntry("new-worker", 0.5)] });
+	const handlers = new Map<string, EventHandler>();
+	inclusiveCost({ on: (name: string, handler: EventHandler) => handlers.set(name, handler), registerCommand() {} } as never);
+	const readFile = fs.promises.readFile.bind(fs.promises);
+	let release!: () => void;
+	const blocked = new Promise<void>(resolve => { release = resolve; });
+	t.after(release);
+	let entered = false;
+	let finished = false;
+	t.mock.method(fs.promises, "readFile", async (...args: Parameters<typeof fs.promises.readFile>) => {
+		if (args[0] === oldFile) { entered = true; await blocked; }
+		const result = await readFile(...args);
+		if (args[0] === oldFile) finished = true;
+		return result;
+	});
+	let current = oldFile;
+	const updates: Array<string | undefined> = [];
+	const ctx = { sessionManager: { getSessionFile: () => current }, ui: {
+		setStatus: (_key: string, text: string | undefined) => { updates.push(text); },
+		theme: { fg: (_color: string, text: string) => text },
+	} };
+	handlers.get("session_start")!({}, ctx);
+	await waitFor(() => entered);
+	current = newFile;
+	handlers.get("session_start")!({}, ctx);
+	await waitFor(() => updates.includes("$2.50 (incl)"));
+	release();
+	await waitFor(() => finished);
+	await new Promise(resolve => setImmediate(resolve));
+	assert.equal(updates.at(-1), "$2.50 (incl)");
+	assert.ok(!updates.includes("$1.50 (incl)"));
+});
+
+test("background startup errors are reported without rejecting startup", async (t) => {
+	const handlers = new Map<string, EventHandler>();
+	inclusiveCost({ on: (name: string, handler: EventHandler) => handlers.set(name, handler), registerCommand() {} } as never);
+	const rootFile = path.join(temporaryDirectory(t), "root.jsonl");
+	let warnings = 0;
+	const ctx = { sessionManager: { getSessionFile: () => rootFile }, ui: {
+		setStatus() {},
+		theme: { fg: () => { throw new Error("theme failed"); } },
+		notify: () => { warnings++; },
+	} };
+	writeSession(rootFile, { id: "root", cwd: path.dirname(rootFile), cost: 1, extra: [omEntry("worker", 0.5)] });
+	assert.equal(handlers.get("session_start")!({}, ctx), undefined);
+	await waitFor(() => warnings === 1);
+});
+
+async function waitFor(predicate: () => boolean): Promise<void> {
+	const deadline = Date.now() + 5_000;
+	while (!predicate()) {
+		assert.ok(Date.now() < deadline, "timed out waiting for background status");
+		await new Promise(resolve => setTimeout(resolve, 5));
+	}
+}
+
 test("inclusive status sorts first and renders dim", async (t) => {
 	const sessionDir = temporaryDirectory(t);
 	const rootFile = path.join(sessionDir, "root.jsonl");
@@ -1139,6 +1250,7 @@ test("inclusive status sorts first and renders dim", async (t) => {
 			setStatus: (key: string, text: string | undefined) => { status = { key, text }; },
 		},
 	});
+	await waitFor(() => status?.text === "<dim>$2.00 (incl)</dim>");
 	assert.deepEqual(status, {
 		key: "00-inclusiveCost",
 		text: "<dim>$2.00 (incl)</dim>",
@@ -1174,7 +1286,7 @@ test("session_shutdown prevents an in-flight status refresh from restoring statu
 			setStatus: (_key: string, text: string | undefined) => { updates.push(text); },
 		},
 	};
-	const pendingRefresh = sessionStart({}, ctx);
+	const pendingRefresh = handlers.get("turn_end")!({}, ctx);
 	sessionShutdown({}, ctx);
 	await pendingRefresh;
 	assert.deepEqual(updates, [undefined]);
